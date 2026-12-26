@@ -226,3 +226,58 @@ scoring: {coverage_weight: 1.0, cci_penalty: 0.5, roaming_bonus: 0.3, ap_penalty
 | UI | tests/test_ui_*.py | QT_QPA_PLATFORM=offscreen (M2) |
 
 Engine tests must pass with `QT_QPA_PLATFORM=offscreen` unset and no display.
+
+## M2 UI contracts (rfbui/) — pinned 2026-12-26
+
+UI test bootstrap: `tests/ui_qapp.py` (orchestrator-owned) provides a session
+`qapp` fixture on the offscreen platform; import as `from tests.ui_qapp import qapp`.
+One QApplication per process. Interactive runs use WSLg with `DISPLAY=:0`.
+
+### rfbui/dispatcher.py (Agent F)
+```python
+class DirtyDispatcher:
+    """Spec §9 dirty-flag dispatcher. Tensor-dirty triggers: geometry, obstacles,
+    ceiling zones, antenna, rotation_deg, pattern_plane, tx_power_dbm, band/channel/
+    width, AP add/remove (-> full floor recompute, region=None). PHY-only dirty:
+    spatial_streams, guard_interval_us (skip RF recompute). Visibility toggles and
+    view-state changes NEVER dirty anything."""
+    def mark_tensor_dirty(self, region: tuple[int, int, int, int] | None = None) -> None
+        # (y0, x0, y1, x1) grid bounds, half-open; None = full floor recompute
+    def mark_phy_dirty(self) -> None
+    def set_callbacks(self, on_tensor, on_phy) -> None
+    def flush(self) -> None  # coalesces marks from one edit transaction
+```
+
+### rfbui/apmodel.py (Agent F)
+```python
+class APTableModel(QAbstractTableModel):
+    def __init__(self, stack: QUndoStack, dispatcher: DirtyDispatcher)
+    def set_floor(self, floor: FloorDesign) -> None
+    # columns per spec §8 core fields; cell edits route through dispatcher per §9;
+    # mounting_height_ft is read-only when zone-locked (badge/tooltip data provided)
+    def bulk_edit(self, ops: list) -> None  # ONE QUndoCommand for the whole batch
+```
+Bulk ops per spec §8: height (respecting zone locks, report skip count), rotation,
+pattern plane, antenna, tx power (absolute or delta), band toggle, channel width,
+NSS, GI, channel assignment (only channel_source != "locked").
+
+### rfbui/canvas.py (Agent E)
+```python
+class CanvasView(QGraphicsView):
+    # tools: PAN, CALIBRATE (two-click scale), WALL, OBSTACLE (rect), ZONE,
+    #        AP_PLACE (drag/rotate), MEASURE, SELECT/ERASE
+    # cursor-anchored wheel zoom, drag-pan, fit-to-floor; floor_lock after calibration
+    # hit-test tolerance 8 px (canvas->feet via calibration.feet_per_pixel)
+    # layer_visibility toggles item visibility only; never mutates geometry
+```
+
+### rfbui/main.py (Agent E)
+MainWindow owns the single QUndoStack (Ctrl+Z / Ctrl+Y); wires canvas + AP dock
+(QTableView with APTableModel), floor switcher, layer checkboxes, Current Floor /
+All Floors scope. `main()` bootstrap entry respecting QT_QPA_PLATFORM.
+
+### Agent E also owns tests/conftest.py for M2
+Fix `make_ap` default `antenna_id` to a real id from data/antennas.json (currently
+'ant-omni', which is not in the catalog — latent fixture bug found in wave 2).
+Wave-1 tests (74) must stay green after the change. Agent F must NOT edit
+conftest.py; if E's change breaks F's tests mid-run, F re-runs and reports.

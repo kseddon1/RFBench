@@ -10,7 +10,7 @@ blockage, or decision is recorded here immediately with evidence.
 
 | Milestone | Scope | Status | Evidence |
 |---|---|---|---|
-| M1 | Headless engine: bundle I/O, data model, propagation tensor, metrics, channel catalog, headless tests green (no display) | IN PROGRESS | — |
+| M1 | Headless engine: bundle I/O, data model, propagation tensor, metrics, channel catalog, headless tests green (no display) | **DONE 2026-12-26** — 206 tests green headless, no Qt/display; perf envelope met (dirty-quarter median 41.3 ms ≤ 100 ms; full-floor 300×300 median 184.3 ms ≤ 1.0 s, 30 radios, 1 ft/cell); golden tensor sha256 ab6ebf27… frozen | commits 0371840, 80592a7, wave-2 (see progress log) |
 | M2 | Canvas + AP table: PyQt6 canvas, tools, layers, floor_lock, QAbstractTableModel, dirty-flag dispatcher, undo/redo | NOT STARTED | — |
 | M3 | VLM loop: offscreen render, validator, scoring gate, best_state/rollback, iteration snapshots, dual-path adapter | NOT STARTED | — |
 | M4 | Exports + packaging: HTML/PDF report, CSVs, pyproject, docs | NOT STARTED | — |
@@ -37,6 +37,16 @@ blockage, or decision is recorded here immediately with evidence.
 | 2026-12-26 | CCI score semantics pinned: pairwise channel-overlap fraction (same channel = 1.0, adjacent = partial per catalog table) averaged over enabled AP pairs on the floor, 0..1 | Spec §8 overlap table, §10 metrics packet |
 | 2026-12-26 | Roaming overlap = % of floor grid cells covered by ≥2 enabled radios (cutoff = `min_rssi_dbm`); target band 20–30% is a scoring bonus band, not a hard constraint | Spec §2 goal 3, §10 step 5 |
 
+| 2026-12-26 | Wave-1 engine-internal conventions (other modules must honor): obstacle (x_ft,y_ft) is rectangle CENTER with rotation about center; tx_power_dbm bounds [-100, 60]; GI enum {400,800,1600}; pattern_plane/channel_source enums per spec §4 | Agent A choices, spec pins field names only |
+| 2026-12-26 | Channel catalog verified against vendor docs: 2.4 GHz ch1-14 (12-14 region-flagged), 5 GHz center=5000+5n (UNII-1 36-48, DFS 52-64 & 100-144, UNII-3 149-165; ch96 excluded, documented), 6 GHz ch 1,5,...,233 center=5950+5n; 2.4 GHz widths limited to [20,40] (physical); overlap_fraction = spectrum intersection / min(width_a,width_b) | Agent B, 12 provenance URLs in data/channels.json |
+| 2026-12-26 | Ambiguous plain-number channel ids across bands raise ValueError instead of guessing (1 exists in 2.4 & 6 GHz; 149-165 in 5 & 6 GHz) | Agent B safety choice |
+| 2026-12-26 | Wall-loss algorithm (propagation): vectorized ray-crossing count per cell; strict endpoint side test; deterministic; frozen by golden sha256 ab6ebf27… | Agent C wave-2 |
+| 2026-12-26 | est_phy_mbps formula: NSS*width*log2(1+10^(snr/10)) * 0.5 planning efficiency * GI factor (1 - 0.1*log2(gi/400)); monotonic in SNR/width/NSS; never triggers RF recompute | Agent C wave-2 |
+| 2026-12-26 | pytest 9.2.0: addopts="-q" suppressed the summary line in captured output; removed addopts from pyproject (use `-o addopts=""` when a summary is needed) | orchestrator fix |
+| 2026-12-26 | tests/conftest.py make_ap default antenna_id 'ant-omni' is not in data/antennas.json (latent fixture bug, harmless so far); assigned to Agent E (M2) to fix with wave-1 tests kept green | found in wave 2 |
+
 ## Progress log
 
 - 2026-12-26: Scaffold created (pyproject, .gitignore, README, PROJECT_PLAN, docs/ARCHITECTURE, package skeletons). Git baseline committed. M1 wave 1 dispatched: Agent A (floor.py + geometry.py + tests), Agent B (channels.py + data/*.json + tests).
+- 2026-12-26: M1 wave 1 verified and committed as 80592a7 — full suite 131 passed (A: 74, B: 57), exit 0; git status matched ownership manifests exactly (no stray files); zero Qt imports in rfbengine/; zero secret-pattern hits in diff; channel/FSPL/zone-lock anchors re-verified via tests. Wave 2 dispatched: Agent C (propagation.py + metrics.py + scoring.py + tests), Agent D (bundle.py + tests/test_bundle.py).
+- 2026-12-26: M1 wave 2 verified and committed — full suite 206 passed (wave-1 131 + RF core 56 + bundle 19), exit 0, independently re-run by orchestrator; git status matched manifests; zero Qt imports in engine; zero secret patterns. Perf actuals (300×300 ft, 1 ft/cell, 30 radios, WSL): dirty-quarter median 41.3 ms (min 39.0/max 137.3) ≤ 100 ms envelope MET; full-floor median 184.3 ms (min 173.0/max 322.5) ≤ 1.0 s guard MET. Golden tensor sha256 ab6ebf27… identical across OS processes. **M1 DONE.** M2 dispatched: Agent E (main.py + canvas.py + conftest antenna fix + UI tests), Agent F (apmodel.py + dispatcher.py + UI tests).

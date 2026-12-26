@@ -1,0 +1,514 @@
+"""RFBench M1 wave 2 — predictive RF propagation engine (headless, Qt-free).
+
+Signal model (pinned; frozen by the golden-snapshot test in
+tests/test_propagation.py — same input -> bitwise-identical output)
+--------------------------------------------------------------------
+For every ENABLED AP ``k`` (in ``floor.aps`` order; disabled APs produce NO
+radio slice) and every grid cell ``(i, j)``::
+
+    rssi_dbm = tx_power_dbm + pattern_gain_dbi(angle) - FSPL(d) - wall_loss_db
+
+* **FSPL** mirrors ``geometry.fspl_db`` exactly, evaluated vectorized with the
+  same float64 association: ``20*log10(d_m) + 20*log10(f_MHz) - 27.55`` with
+  ``d_m = max(d_ft, FSPL_DISTANCE_EPS_FT) * FT_PER_M`` (1 ft = 0.3048 m, the
+  only metre-facing conversion, spec §5). ``f_MHz`` is the AP's channel center
+  frequency resolved through the channel-catalog authority
+  (``ChannelCatalog.resolve((band, channel))``); unknown/ambiguous ids raise
+  ``ValueError`` there (spec §8 — catalog is the channel authority).
+* **Antenna pattern** (azimuth, 2-D scope): ``beamwidth_deg is None`` ->
+  isotropic, constant ``gain_dbi``. Otherwise a sector pattern rotated by the
+  AP ``rotation_deg``: cells whose azimuth from the AP lies within
+  ``±beamwidth_deg/2`` of the bore-sight get the main-lobe gain ``gain_dbi``;
+  all others get the sidelobe gain ``gain_dbi + sidelobe_db``. Azimuth angle
+  convention: ``atan2(dy, dx)`` in degrees from the AP, +x axis = 0 deg, +y
+  (screen-down) positive. ``pattern_plane == "elevation"`` is recorded
+  metadata only — elevation patterns are NOT in v1.4 math (spec §2/§4, 2-D
+  indoor scope); the azimuth pattern is applied regardless of ``pattern_plane``.
+* **Wall/obstacle loss**: per-crossing dB from ``data/materials.json``
+  ``loss_db`` keyed by band ("2.4"/"5"/"6") — see algorithm below.
+
+Wall/obstacle loss algorithm (CHOSEN; deterministic)
+----------------------------------------------------
+Vectorized **ray-crossing count**: for each enabled AP and each grid cell, the
+straight segment AP -> cell-center is tested against every wall polyline
+segment and every obstacle rectangle edge. Each proper crossing adds the
+crossed material's ``loss_db[band]`` for that AP's band. Obstacles are rotated
+rectangles (center = ``x_ft, y_ft``, rotation about the center, same convention
+as ``floor._point_in_obstacle``); they contribute 4 edge segments each when a
+``material_id`` is set, and contribute NOTHING when ``material_id`` is None
+(treated as open/transparent — no loss fabricated).
+
+Proper-crossing convention: a crossing is counted iff the orientation products
+of BOTH endpoint tests are strictly negative::
+
+    orient(A, C, P1) * orient(A, C, P2) < 0   AND
+    orient(P1, P2, A) * orient(P1, P2, C) < 0
+
+where A = AP, C = cell center, P1/P2 = segment endpoints. Rays that exactly
+graze a wall endpoint or run collinear along a wall contribute ZERO loss. This
+is deliberately stricter than ``geometry.segments_intersect`` (which counts
+touching as intersection); it is a clean open-interval convention and is
+frozen by the golden snapshot test.
+
+Grid derivation (pinned, spec §1/§12)
+-------------------------------------
+Floor extent in feet comes from the calibration pixel dims:
+``extent_x_ft = width_px * feet_per_pixel``, ``extent_y_ft =
+height_px * feet_per_pixel``. ``grid_x = ceil(extent_x_ft / cell)``,
+``grid_y = ceil(extent_y_ft / cell)`` with ``cell = grid_ft_per_cell``.
+Cell ``(i, j)`` center sits at ``((j + 0.5) * cell, (i + 0.5) * cell)`` feet
+(origin top-left, +x right, +y down; tensor order ``(grid_y, grid_x,
+num_radios)`` matches canvas row/column order).
+
+Complexity / determinism
+------------------------
+O(num_radios * num_segments * cells), vectorized per (AP, segment) pair with
+NumPy broadcasting; every intermediate is float64 with a fixed association
+order, so identical inputs produce bitwise-identical outputs. The dirty-slice
+path (:func:`compute_signal_dirty`) recomputes a rectangular grid-index region
+for ALL radio slices and returns a NEW array (input untouched); values inside
+the region are bitwise-identical to the corresponding cells of a full
+recompute because the per-cell math is region-independent.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import operator
+from pathlib import Path
+from typing import Optional, Sequence
+
+import numpy as np
+
+from rfbengine.geometry import FSPL_DISTANCE_EPS_FT, FT_PER_M
+from rfbengine.floor import APRecord, FloorDesign, Obstacle, Wall
+from rfbengine.channels import ChannelCatalog, default_channels_path
+
+__all__ = [
+    "compute_signal",
+    "compute_signal_dirty",
+    "grid_dims",
+    "floor_loss_segments",
+    "default_materials_path",
+    "default_antennas_path",
+    "load_material_losses",
+    "load_antenna_patterns",
+    "AntennaPattern",
+]
+
+# A lossy segment as a plain tuple: (x1_ft, y1_ft, x2_ft, y2_ft, material_id).
+Segment = tuple[float, float, float, float, str]
+
+
+# --------------------------------------------------------------------------- data
+
+
+def default_materials_path() -> Path:
+    """Absolute path of the built-in material loss table ``data/materials.json``."""
+    return Path(__file__).resolve().parent.parent / "data" / "materials.json"
+
+
+def default_antennas_path() -> Path:
+    """Absolute path of the built-in antenna catalog ``data/antennas.json``."""
+    return Path(__file__).resolve().parent.parent / "data" / "antennas.json"
+
+
+def load_material_losses(
+    path: Optional[Path] = None,
+) -> dict[str, dict[str, float]]:
+    """Load ``materials.json`` -> ``{material_id: {band: loss_db}}``.
+
+    ``loss_db`` values are per single crossing, keyed by the spec §4 band enum.
+    Raises ``ValueError`` on malformed JSON or a material entry missing a band.
+    """
+    p = Path(path) if path is not None else default_materials_path()
+    try:
+        with p.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise ValueError(f"cannot read materials table {p}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"materials table {p} is not valid JSON: {exc}") from exc
+    entries = data.get("materials") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"materials table {p}: 'materials' list missing or empty")
+    out: dict[str, dict[str, float]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"materials table {p}: entry must be an object")
+        mid = entry.get("id")
+        if not isinstance(mid, str) or not mid:
+            raise ValueError(f"materials table {p}: entry missing string 'id'")
+        losses = entry.get("loss_db")
+        if not isinstance(losses, dict):
+            raise ValueError(f"material {mid!r}: 'loss_db' must be an object")
+        out[mid] = {str(band): float(v) for band, v in losses.items()}
+    return out
+
+
+class AntennaPattern:
+    """One azimuth pattern from ``data/antennas.json``.
+
+    ``beamwidth_deg is None`` -> isotropic in azimuth (constant ``gain_dbi``).
+    Otherwise the main lobe (gain ``gain_dbi``) spans ``beamwidth_deg`` around
+    the bore-sight; everything outside gets ``gain_dbi + sidelobe_db``.
+    Elevation patterns are recorded in the catalog but are NOT part of v1.4
+    2-D math (spec §2/§4).
+    """
+
+    __slots__ = ("gain_dbi", "beamwidth_deg", "sidelobe_db")
+
+    def __init__(
+        self,
+        gain_dbi: float,
+        beamwidth_deg: Optional[float],
+        sidelobe_db: Optional[float],
+    ) -> None:
+        self.gain_dbi = float(gain_dbi)
+        self.beamwidth_deg = beamwidth_deg
+        self.sidelobe_db = sidelobe_db
+
+    @property
+    def is_isotropic(self) -> bool:
+        return self.beamwidth_deg is None
+
+
+def load_antenna_patterns(path: Optional[Path] = None) -> dict[str, AntennaPattern]:
+    """Load ``antennas.json`` -> ``{antenna_id: AntennaPattern}``.
+
+    A catalog entry with ``beamwidth_deg`` set but ``sidelobe_db`` null is
+    rejected (``ValueError``) — the sector model needs both to stay honest;
+    no sidelobe level is fabricated.
+    """
+    p = Path(path) if path is not None else default_antennas_path()
+    try:
+        with p.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise ValueError(f"cannot read antenna catalog {p}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"antenna catalog {p} is not valid JSON: {exc}") from exc
+    entries = data.get("antennas") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"antenna catalog {p}: 'antennas' list missing or empty")
+    out: dict[str, AntennaPattern] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"antenna catalog {p}: entry must be an object")
+        aid = entry.get("id")
+        if not isinstance(aid, str) or not aid:
+            raise ValueError(f"antenna catalog {p}: entry missing string 'id'")
+        gain = entry.get("gain_dbi")
+        bw = entry.get("beamwidth_deg")
+        sl = entry.get("sidelobe_db")
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)):
+            raise ValueError(f"antenna {aid!r}: 'gain_dbi' must be a number")
+        if bw is not None:
+            if isinstance(bw, bool) or not isinstance(bw, (int, float)) or bw <= 0:
+                raise ValueError(f"antenna {aid!r}: 'beamwidth_deg' must be null or > 0")
+            if sl is None or isinstance(sl, bool) or not isinstance(sl, (int, float)):
+                raise ValueError(
+                    f"antenna {aid!r}: directional entry needs a numeric 'sidelobe_db'"
+                )
+            out[aid] = AntennaPattern(float(gain), float(bw), float(sl))
+        else:
+            out[aid] = AntennaPattern(float(gain), None, None)
+    return out
+
+
+# --------------------------------------------------------------------------- grid
+
+
+def grid_dims(floor: FloorDesign, grid_ft_per_cell: float = 1.0) -> tuple[int, int]:
+    """Return ``(grid_y, grid_x)`` derived from the floor-plan pixel extent.
+
+    Extent in feet = pixel dims * ``feet_per_pixel``; grid dims = ceil(extent
+    / cell). Cell ``(i, j)`` center is ``((j+0.5)*cell, (i+0.5)*cell)`` feet.
+    Raises ``ValueError`` for a non-positive cell size.
+    """
+    if not (grid_ft_per_cell > 0):
+        raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
+    cal = floor.calibration
+    extent_x_ft = cal.width_px * cal.feet_per_pixel
+    extent_y_ft = cal.height_px * cal.feet_per_pixel
+    grid_x = math.ceil(extent_x_ft / grid_ft_per_cell)
+    grid_y = math.ceil(extent_y_ft / grid_ft_per_cell)
+    return (grid_y, grid_x)
+
+
+# --------------------------------------------------------------------- segments
+
+
+def _obstacle_edge_tuples(ob: Obstacle) -> list[tuple[float, float, float, float]]:
+    """4 edges of a rotated rectangle; (x_ft, y_ft) is the CENTER.
+
+    Rotation convention matches ``floor._point_in_obstacle``: world offset =
+    R(theta) @ local, R(theta) = [[cos, -sin], [sin, cos]] about the center.
+    """
+    th = math.radians(ob.rotation_deg)
+    c, s = math.cos(th), math.sin(th)
+    hw, hh = ob.width_ft / 2.0, ob.height_ft / 2.0
+    lx = (-hw, hw, hw, -hw)
+    ly = (-hh, -hh, hh, hh)
+    wx = [ob.x_ft + c * lx[i] - s * ly[i] for i in range(4)]
+    wy = [ob.y_ft + s * lx[i] + c * ly[i] for i in range(4)]
+    return [(wx[i], wy[i], wx[(i + 1) % 4], wy[(i + 1) % 4]) for i in range(4)]
+
+
+def floor_loss_segments(floor: FloorDesign) -> list[Segment]:
+    """All lossy segments on the floor as ``(x1, y1, x2, y2, material_id)``.
+
+    Walls contribute every consecutive point pair of each polyline. Obstacles
+    contribute 4 rotated rectangle edges when ``material_id`` is set (and the
+    rectangle is non-degenerate); ``material_id=None`` obstacles contribute
+    nothing (open/transparent — documented, nothing fabricated). Material ids
+    are NOT validated here (callers resolve losses via :func:`load_material_losses`).
+    """
+    segs: list[Segment] = []
+    for wall in floor.walls:
+        pts = wall.points_ft
+        if len(pts) < 2:
+            continue  # validate_floor flags this; propagation tolerates it
+        for a, b in zip(pts, pts[1:]):
+            segs.append((float(a[0]), float(a[1]), float(b[0]), float(b[1]),
+                         wall.material_id))
+    for ob in floor.obstacles:
+        if ob.material_id is None:
+            continue
+        if ob.width_ft <= 0 or ob.height_ft <= 0:
+            continue  # degenerate rectangle: no edges (validate_floor flags it)
+        for x1, y1, x2, y2 in _obstacle_edge_tuples(ob):
+            segs.append((x1, y1, x2, y2, ob.material_id))
+    return segs
+
+
+def _band_loss(material_losses: dict[str, dict[str, float]], mid: str, band: str) -> float:
+    losses = material_losses.get(mid)
+    if losses is None:
+        raise ValueError(f"unknown material_id {mid!r}")
+    if band not in losses:
+        raise ValueError(f"material {mid!r} has no loss_db entry for band {band!r}")
+    return float(losses[band])
+
+
+def _resolve_ap_freq(ap: APRecord, catalog: ChannelCatalog) -> float:
+    """Center frequency (MHz) of the AP's band-qualified channel (spec §8)."""
+    _band, center = catalog.resolve((str(ap.band), ap.channel))
+    return float(center)
+
+
+def _ap_pattern_gain(
+    pattern: Optional[AntennaPattern], angle_deg: np.ndarray, boresight_deg: float
+) -> object:
+    """Azimuth pattern gain (scalar or array) for angles ``angle_deg``.
+
+    ``angle_deg`` is the azimuth FROM the AP to the cell; the main lobe is
+    centered on ``boresight_deg`` (= the AP ``rotation_deg``). Isotropic ->
+    constant ``gain_dbi``.
+    """
+    if pattern is None or pattern.is_isotropic:
+        return pattern.gain_dbi if pattern is not None else 0.0
+    diff = np.mod(angle_deg - boresight_deg + 180.0, 360.0) - 180.0
+    half_bw = pattern.beamwidth_deg / 2.0
+    in_main = np.abs(diff) <= half_bw
+    return np.where(in_main, pattern.gain_dbi, pattern.gain_dbi + pattern.sidelobe_db)
+
+
+def _ap_block(
+    ap: APRecord,
+    freq_mhz: float,
+    pattern: Optional[AntennaPattern],
+    segs: Sequence[tuple[Segment, float]],
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    cell: float,
+) -> np.ndarray:
+    """float64 (y1-y0, x1-x0) predicted RSSI for one AP over a cell block.
+
+    Cell centers: x = (j+0.5)*cell for j in [x0, x1), y = (i+0.5)*cell for
+    i in [y0, y1). Fixed float64 association order throughout -> deterministic.
+    """
+    ax, ay = float(ap.x_ft), float(ap.y_ft)
+    # Cell-center coordinate offsets (row vector x, column vector y) for broadcast.
+    dX = (np.arange(x0, x1, dtype=np.float64) + 0.5) * cell - ax  # (bx,)
+    dY = ((np.arange(y0, y1, dtype=np.float64) + 0.5) * cell - ay)[:, None]  # (by, 1)
+
+    # FSPL — mirrors geometry.fspl_db association: 20log10(d_m) + 20log10(f) - 27.55
+    d_m = np.maximum(np.hypot(dX, dY), FSPL_DISTANCE_EPS_FT) * FT_PER_M
+    fspl = 20.0 * np.log10(d_m) + 20.0 * math.log10(freq_mhz) - 27.55
+
+    # Antenna azimuth pattern gain (scalar for isotropic; array for sector).
+    if pattern is None or pattern.is_isotropic:
+        gain: object = pattern.gain_dbi if pattern is not None else 0.0
+    else:
+        angle_deg = np.degrees(np.arctan2(dY, dX))  # (by, bx)
+        gain = _ap_pattern_gain(pattern, angle_deg, float(ap.rotation_deg))
+
+    # Wall/obstacle per-crossing loss accumulation (strict proper-crossing test).
+    loss = np.zeros((y1 - y0, x1 - x0), dtype=np.float64)
+    for seg, loss_db in segs:
+        if loss_db == 0.0:
+            continue
+        x1s, y1s, x2s, y2s = seg
+        dxs = x2s - x1s
+        dys = y2s - y1s
+        # orient(P1, P2, A) — scalar; zero => no proper crossing possible.
+        t1 = dxs * (ay - y1s) - dys * (ax - x1s)
+        if t1 == 0.0:
+            continue
+        # orient(A, C, P) for both endpoints: affine in (dX, dY).
+        a1 = y1s - ay
+        b1 = x1s - ax
+        a2 = y2s - ay
+        b2 = x2s - ax
+        s1 = dX * a1 - dY * b1  # (by, bx) via broadcast
+        s2 = dX * a2 - dY * b2
+        mask = (s1 * s2) < 0.0
+        # orient(P1, P2, C) = -dys*dX + dxs*dY + t1  (affine in the cell axes)
+        t2 = (dX * (-dys) + t1) + dxs * dY
+        if t1 > 0.0:
+            mask &= t2 < 0.0
+        else:
+            mask &= t2 > 0.0
+        loss += mask * loss_db
+
+    return (ap.tx_power_dbm + gain) - fspl - loss
+
+
+# --------------------------------------------------------------------- public API
+
+
+def compute_signal(
+    floor: FloorDesign, grid_ft_per_cell: float = 1.0
+) -> np.ndarray:
+    """Predicted RSSI tensor, float32 ``(grid_y, grid_x, num_radios)``.
+
+    ``num_radios`` = count of ENABLED APs in ``floor.aps`` order (disabled APs
+    produce no slice). Grid derivation, signal model and wall-loss algorithm:
+    see the module docstring. Raises ``ValueError`` on unknown material ids,
+    unknown antenna ids, or channels the catalog rejects (ambiguous plain
+    numbers are resolved band-qualified here, so cross-band collisions such as
+    6 GHz ch 1 vs 2.4 GHz ch 1 never arise inside this function).
+    """
+    if not (grid_ft_per_cell > 0):
+        raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
+    grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
+    enabled = [ap for ap in floor.aps if ap.enabled]
+    out = np.empty((grid_y, grid_x, len(enabled)), dtype=np.float32)
+    if not enabled:
+        return out
+
+    material_losses = load_material_losses()
+    antennas = load_antenna_patterns()
+    catalog = ChannelCatalog.load(default_channels_path())
+    segs_with_ids = floor_loss_segments(floor)
+    for mid in {seg[4] for seg in segs_with_ids}:
+        if mid not in material_losses:
+            raise ValueError(
+                f"unknown material_id {mid!r}; available: {sorted(material_losses)}"
+            )
+
+    for k, ap in enumerate(enabled):
+        pattern = None
+        if ap.antenna_id:
+            pattern = antennas.get(ap.antenna_id)
+            if pattern is None:
+                raise ValueError(
+                    f"unknown antenna_id {ap.antenna_id!r} for AP {ap.id!r}; "
+                    f"available: {sorted(antennas)}"
+                )
+        freq_mhz = _resolve_ap_freq(ap, catalog)
+        segs = [(seg5[:4], _band_loss(material_losses, seg5[4], str(ap.band)))
+                for seg5 in segs_with_ids]
+        block = _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y,
+                          float(grid_ft_per_cell))
+        out[:, :, k] = block  # float64 -> float32 cast on assignment
+    return out
+
+
+def compute_signal_dirty(
+    tensor: np.ndarray,
+    floor: FloorDesign,
+    dirty_region: tuple[int, int, int, int],
+    grid_ft_per_cell: float = 1.0,
+) -> np.ndarray:
+    """Partial recompute of a rectangular grid-index region (spec §9).
+
+    ``dirty_region`` is ``(y0, y1, x0, x1)`` — half-open grid-index bounds
+    ``[y0, y1) x [x0, x1)`` of the ``(grid_y, grid_x)`` cell grid derived from
+    *floor* at *grid_ft_per_cell*. All radio slices are recomputed inside the
+    region; cells outside are copied through UNTOUCHED. Returns a NEW float32
+    array; the input *tensor* is never mutated. Values inside the region are
+    bitwise-identical to the corresponding cells of :func:`compute_signal`
+    (the per-cell math is region-independent).
+
+    Raises ``ValueError`` on a malformed/out-of-range region, or on a tensor
+    whose shape does not match the floor grid (stale-tensor guard: an AP count
+    change means ``num_radios`` changed = full recompute, spec §9).
+    """
+    if not (grid_ft_per_cell > 0):
+        raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
+    if tensor.ndim != 3:
+        raise ValueError(f"tensor must be 3-D (grid_y, grid_x, num_radios), "
+                         f"got shape {tensor.shape}")
+    grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
+    n_enabled = sum(1 for ap in floor.aps if ap.enabled)
+    if tensor.shape[2] != n_enabled:
+        raise ValueError(
+            f"tensor radio dim {tensor.shape[2]} != enabled AP count "
+            f"{n_enabled}; AP count change requires a full recompute (spec §9)"
+        )
+    if tensor.shape[0] != grid_y or tensor.shape[1] != grid_x:
+        raise ValueError(
+            f"tensor spatial shape {(tensor.shape[0], tensor.shape[1])} != "
+            f"floor grid {(grid_y, grid_x)} at cell {grid_ft_per_cell!r} ft"
+        )
+    try:
+        y0 = operator.index(dirty_region[0])
+        y1 = operator.index(dirty_region[1])
+        x0 = operator.index(dirty_region[2])
+        x1 = operator.index(dirty_region[3])
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ValueError(
+            f"dirty_region must be a 4-sequence of ints (y0, y1, x0, x1), "
+            f"got {dirty_region!r}"
+        ) from exc
+    if not (0 <= y0 < y1 <= grid_y) or not (0 <= x0 < x1 <= grid_x):
+        raise ValueError(
+            f"dirty_region {(y0, y1, x0, x1)} out of range for grid "
+            f"{(grid_y, grid_x)} (need 0 <= y0 < y1 <= grid_y, "
+            f"0 <= x0 < x1 <= grid_x)"
+        )
+
+    material_losses = load_material_losses()
+    antennas = load_antenna_patterns()
+    catalog = ChannelCatalog.load(default_channels_path())
+    segs_with_ids = floor_loss_segments(floor)
+    for mid in {seg[4] for seg in segs_with_ids}:
+        if mid not in material_losses:
+            raise ValueError(
+                f"unknown material_id {mid!r}; available: {sorted(material_losses)}"
+            )
+
+    out = np.array(tensor, copy=True)
+    cell = float(grid_ft_per_cell)
+    for k, ap in enumerate(floor.aps):
+        if not ap.enabled:
+            continue
+        pattern = None
+        if ap.antenna_id:
+            pattern = antennas.get(ap.antenna_id)
+            if pattern is None:
+                raise ValueError(
+                    f"unknown antenna_id {ap.antenna_id!r} for AP {ap.id!r}; "
+                    f"available: {sorted(antennas)}"
+                )
+        freq_mhz = _resolve_ap_freq(ap, catalog)
+        segs = [(seg5[:4], _band_loss(material_losses, seg5[4], str(ap.band)))
+                for seg5 in segs_with_ids]
+        block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell)
+        out[y0:y1, x0:x1, k] = block
+    return out
