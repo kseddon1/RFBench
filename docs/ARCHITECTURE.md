@@ -281,3 +281,105 @@ Fix `make_ap` default `antenna_id` to a real id from data/antennas.json (current
 'ant-omni', which is not in the catalog — latent fixture bug found in wave 2).
 Wave-1 tests (74) must stay green after the change. Agent F must NOT edit
 conftest.py; if E's change breaks F's tests mid-run, F re-runs and reports.
+(M2 complete: E fixed 8 real defects in the crashed attempt's canvas.py; both
+halves verified at 294 tests; the module-Qt-free rule below is now enforced.)
+
+## M3 VLM-loop contracts — pinned 2026-12-26
+
+Spec §10 pins the loop: render → metrics packet → VLM proposal (capped ops) →
+strict validator → NumPy scoring gate → apply/rollback, best_state snapshots,
+one-click revert. Engine modules stay Qt-free; Ollama access via stdlib urllib
+only (NO new pip dependencies in M3).
+
+### Shared schema — rfbengine/vlm.py (Agent G owns; H imports it, must not edit)
+```python
+@dataclass(frozen=True)
+class VLMConstraints:
+    floor_width_ft: float; floor_height_ft: float
+    locked_ap_ids: frozenset            # channel_source == "locked"
+    tx_bounds_dbm: tuple                # (-100.0, 60.0)
+    allowed_bands: tuple                # ("2.4", "5", "6")
+    max_ap_moves: int = 3; max_channel_reassignments: int = 1
+    max_power_changes: int = 2; max_rotation_changes: int = 3
+    # orchestrator decision: spec caps moves/channel/power only; rotations capped
+    # at 3 for symmetry — recorded in PROJECT_PLAN decision log
+    obstacle_rects: tuple = ()           # blocks_ap_placement obstacles (validator input)
+
+@dataclass(frozen=True)
+class VLMProposal:
+    ap_moves: tuple            # ((ap_id, x_ft, y_ft), ...)
+    rotation_changes: tuple    # ((ap_id, rotation_deg), ...)
+    channel_reassignments: tuple  # ((ap_id, channel), ...)
+    power_changes: tuple       # ((ap_id, delta_dbm), ...)
+    notes: str = ""
+    raw: dict = field(default_factory=dict)   # raw model JSON, audit trail
+
+class ProposalError(Exception): ...           # over-cap / unparseable proposal
+
+class VLMProposer(ABC):
+    @abstractmethod
+    def propose(self, render_png: bytes | None, metrics: MetricsPacket,
+                constraints: VLMConstraints) -> VLMProposal: ...
+```
+- `OllamaProposer`: POST to `{endpoint}/api/generate` (G documents the endpoint
+  choice), stdlib urllib, robust JSON-block extraction from model output (models
+  wrap JSON in prose), over-cap proposals raise ProposalError, retry with backoff
+  (2 retries) then raise. Multimodal path sends base64 PNG; `TextOnlyProposer`
+  sends JSON metrics only — **gemma4:26b never receives a PNG** (spec §15).
+- `load_config(path) -> dict` (yaml.safe_load). config.yaml (G owns, repo root):
+```yaml
+vlm: {endpoint: "http://localhost:11434", multimodal_model: "qwen4:35b-a3b-q4_K_M",
+      text_model: "gemma4:26b", timeout_s: 120}
+grid: {feet_per_cell: 1.0}
+metrics: {min_rssi_dbm: -67.0}
+optimizer: {min_delta_pct: 0.5, max_iterations: 20, convergence_delta_pct: 0.1}
+```
+
+### rfbengine/optimizer.py (Agent H owns)
+```python
+@dataclass(frozen=True)
+class IterationRecord:
+    iteration: int; score_before: float; score_after: float | None
+    applied: bool; reason: str; snapshot_path: str | None
+
+@dataclass(frozen=True)
+class OptimizationResult:
+    best_state_path: str | None; iterations: tuple
+    score_current: float; score_best: float
+    converged: bool; stopped_reason: str
+
+class VLMFitLoop:
+    def __init__(self, proposer, *, render_fn=None, config_path="config.yaml",
+                 snapshot_dir=None)
+    def run(self, floor: FloorDesign, max_iterations: int = 20) -> OptimizationResult
+    def revert_to_best(self, floor: FloorDesign) -> FloorDesign   # one-click revert
+```
+Loop per spec §10: render_fn(floor)->bytes|None (None ⇒ text-only path) →
+metrics_packet → proposer.propose → validate_proposal(proposal, floor, constraints,
+catalog) -> list[str] (schema+bounds+obstacle point-in-polygon+channel-lock+
+catalog validity+rotation range+tx bounds; rejects BEFORE scoring) → score() gate
+(apply only if score_new ≥ score_current + min_delta) → apply or rollback →
+immutable before/after snapshot per iteration (exports/.best_state/, named by
+iteration) → best_state = highest score. Stop: max_iterations or convergence
+(Δscore < 0.1%). Never writes the bundle until the user accepts.
+
+### rfbui/render.py + rfbui/vlm_panel.py (Agent I owns)
+- render.py: `render_heatmap_png(canvas_view) -> bytes` (heatmap layer at canvas
+  resolution; offscreen-safe — E's grab smoke test proves the paint path).
+- vlm_panel.py: OptimizationPanel(QDockWidget): run/stop with the loop in a
+  QThread (never block the event loop), iteration table (iteration, score
+  before/after, applied, reason), best_state revert button, config label.
+  Wires VLMFitLoop + proposers from config.yaml; tests use a fake proposer.
+
+### M3 ownership (disjoint; nobody edits outside their manifest)
+- G: rfbengine/vlm.py, config.yaml, tests/test_vlm.py
+- H: rfbengine/optimizer.py, tests/test_optimizer.py
+- I: rfbui/render.py, rfbui/vlm_panel.py, tests/test_ui_vlm_panel.py, tests/test_ui_render.py
+- Read-only for all: rfbengine/{floor,geometry,channels,propagation,metrics,scoring,bundle}.py,
+  rfbui/{main,canvas,apmodel,dispatcher}.py, tests/conftest.py, tests/ui_qapp.py,
+  data/**, all existing tests, PROJECT_PLAN.md, docs/**.
+- H imports rfbengine.vlm (G's); I imports rfbengine.optimizer (H's). If a
+  parallel agent's API deviates from these pins, REPORT — do not edit their file.
+- Tests: no real LLM calls in CI (fake proposer / monkeypatched transport);
+  live Ollama smoke is orchestrator-only after the milestone. UI test files must
+  stay module-Qt-free (collection-time poisoning rule). Engine stays Qt-free.

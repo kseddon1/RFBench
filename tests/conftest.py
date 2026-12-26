@@ -50,7 +50,7 @@ def make_ap() -> object:
             mounting_height_ft=9.0,
             rotation_deg=0.0,
             pattern_plane="azimuth",
-            antenna_id="ant-omni",
+            antenna_id="omni_dipole_2dbi",  # real id from data/antennas.json
             band="5",
             channel=36,
             width_mhz=20,
