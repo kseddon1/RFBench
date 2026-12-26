@@ -17,11 +17,11 @@ blockage, or decision is recorded here immediately with evidence.
 
 ## Environment facts (verified 2026-12-26)
 
-- venv: `/home/kseddon/Projects/.venv` — Python 3.14.7, numpy 2.5.5, Pillow 13.0.0, PyYAML present. PyQt6, weasyprint NOT yet installed.
+- venv: `/home/kseddon/Projects/.venv` — Python 3.14.7, numpy 2.5.5, Pillow 13.0.0, PyYAML, pytest 9.2.0, PyQt6 6.12.2 (abi3 wheel, works on 3.14). weasyprint NOT yet installed (M4; needs apt pango deps).
+- `DISPLAY` empty in agent shells even though WSLg is active (`/mnt/wslg` present). GUI runs (M2) must `export DISPLAY=:0` explicitly; headless tests use `QT_QPA_PLATFORM=offscreen`.
 - Ollama live: `qwen4:35b-a3b-q4_K_M` (VLM default per spec §1), `gemma4:26b` (text-only fallback per spec §15).
-- `DISPLAY` empty in this shell; WSLg expected at runtime (spec §17). Verify at M2.
 - `WirelessScenarioSimulator/` is the abandoned project referenced by the spec — contains only an empty venv, no code. Not referenced by RFBench.
-- pytest availability in venv: TBD (check before M1 test runs).
+- pytest 9.2.0 installed in venv (2026-12-26). M1 test runs use it directly.
 
 ## Decision log
 

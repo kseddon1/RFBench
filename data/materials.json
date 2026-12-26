@@ -1,0 +1,76 @@
+{
+  "version": "1.0",
+  "generated": "2026-12-26",
+  "description": "Per-band obstacle penetration loss table (dB per single crossing) for RFBench. All loss_db values are engineering estimates for predictive planning, NOT measurements and NOT vendor-verified constants; typical ranges are cited per entry. Loss increases mildly with frequency; per spec \u00a78 the engine sums per-crossing losses along the propagation path.",
+  "provenance": {
+    "type": "engineering estimates",
+    "verified": "2026-12-26",
+    "notes": [
+      "loss_db values are planning estimates labeled as such; typical ranges drawn from vendor deployment planning literature (Cisco/Aruba/Ekahau-style guides) rather than any single measured source.",
+      "Band keys are the spec \u00a74 AP band enum: \"2.4\", \"5\", \"6\".",
+      "Values assume a single homogeneous crossing; real paths may cross multiple materials."
+    ]
+  },
+  "materials": [
+    {
+      "id": "drywall",
+      "name": "Drywall partition",
+      "loss_db": {
+        "2.4": 3,
+        "5": 4,
+        "6": 5
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 2-6 dB per single drywall crossing at 2.4/5 GHz, slightly higher at 6 GHz; loss rises mildly with frequency (dielectric loss tangent). Vendor deployment guides (Cisco/Aruba/Ekahau-style planning literature) cite ~3-4 dB per interior wall."
+    },
+    {
+      "id": "wood",
+      "name": "Wood stud/panel wall (with air cavity)",
+      "loss_db": {
+        "2.4": 2,
+        "5": 3,
+        "6": 3
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 1-4 dB per crossing; light wood construction is among the lowest-loss indoor obstacles. Cavity/insulation fill dominates variance more than the wood itself."
+    },
+    {
+      "id": "glass",
+      "name": "Standard window glass",
+      "loss_db": {
+        "2.4": 2,
+        "5": 3,
+        "6": 3
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 2-4 dB for standard annealed window glass. WARNING: low-E/metalized coatings can reach 20-40+ dB; treat 'glass' here as clear/standard glass only. Double glazing with air gap adds ~1-2 dB vs single pane."
+    },
+    {
+      "id": "brick",
+      "name": "Brick masonry wall",
+      "loss_db": {
+        "2.4": 6,
+        "5": 7,
+        "6": 9
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 4-12 dB per crossing depending on thickness/mortar; solid brick ~6-10 dB is a common planning figure at 2.4/5 GHz, a few dB higher at 6 GHz. Hollow brick is at the low end."
+    },
+    {
+      "id": "concrete",
+      "name": "Concrete / cinderblock wall",
+      "loss_db": {
+        "2.4": 12,
+        "5": 15,
+        "6": 18
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 10-30+ dB per crossing; rebar and slab thickness dominate. Common planning figures: ~12-15 dB at 2.4 GHz, ~15-20 dB at 5 GHz, slightly higher at 6 GHz. Reinforced concrete with dense rebar can exceed 30 dB."
+    },
+    {
+      "id": "metal_stud",
+      "name": "Metal stud wall (drywall facing both sides)",
+      "loss_db": {
+        "2.4": 4,
+        "5": 6,
+        "6": 8
+      },
+      "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 3-15 dB per crossing and highly construction-dependent: the facing drywall dominates at low frequencies; grounded metal facing/resonances can add sharp nulls. Treat as drywall + ~1-3 dB allowance; verify empirically for metal-faced walls."
+    }
+  ]
+}

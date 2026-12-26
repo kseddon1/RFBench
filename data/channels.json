@@ -1,0 +1,718 @@
+{
+  "version": "1.0",
+  "generated": "2026-12-26",
+  "description": "Static 802.11 channel catalog (channel authority) for RFBench. Center frequencies are protocol constants verified against at least two independent vendor reproductions (see provenance). Widths are band-level: the catalog does NOT enforce per-channel spectral containment for wide channels (regulatory engine is an explicit non-goal, spec \u00a72).",
+  "provenance": {
+    "verified": "2026-12-26",
+    "rule": "wireless-dashboard project rule: standard constant tables verified against >= 2 independent vendor reproductions before use.",
+    "sources": [
+      {
+        "url": "https://www.cisco.com/en/US/docs/solutions/Enterprise/Mobility/emob30dg/RFDesign.html",
+        "used_for": "2.4 GHz ch 1-14 centers (2412..2484); 5 GHz UNII-1/2/3 centers (36->5180 .. 161->5805)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://www.cisco.com/en/US/docs/routers/access/800/860-880-890/software/configuration/guide/scg_chanels_ps9572_TSD_Products_Configuration_Guide_Chapter.html",
+        "used_for": "2.4 GHz + 5 GHz channel/center cross-check (Cisco IAD880 Tables F-1/D-1)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://www.cisco.com/c/en/us/td/docs/IIOT/wireless/urwb/261x/config-guide/b-urwb-scg-261x/m-configuring-and-validating-radio-channel-and-bandwidth.html",
+        "used_for": "5 GHz UNII-3 centers 149->5745 .. 165->5825",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://docs.ruckusnetworks.com/prod/ruckus-docs/unleashed-200.18-onlinehelp/$/ChannelOptimization_un_rbGUID-587D1AA3-7038-4A80-8B2F-C972BEF67BC04en-US",
+        "used_for": "5 GHz US channel list incl. DFS 52-64 and 100-136/144 (Ruckus)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://docs.cloud.ruckuswireless.com/ruckusone/userguide/GUID-59AD3A25-DFAB-4A28-A7B7-3FFE39B0D72F.html",
+        "used_for": "5 GHz US DFS list 100-144 (Ruckus One)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://www.arista.com/assets/data/docs/Manuals/ComplianceSafety/WiFi-Compliance-Statement.pdf",
+        "used_for": "5 GHz band edges cross-check (Arista)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://arista.my.site.com/AristaCommunity/s/article/UNII-5-6-7-8-channels",
+        "used_for": "6 GHz UNII-5..8 sub-band channel numbering (1-93, 97-113, 117-185, 189-233)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://www.electronics-notes.com/articles/connectivity/wifi-ieee-802-11/6-ghz-band-wifi-channels-frequencies-bandwidths.php",
+        "used_for": "6 GHz center = 5950 + 5*n; ch 1 = 5955, ch 233 = 7115; 59/29/14/7 channel counts",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://www.electronics-notes.com/articles/connectivity/wifi-ieee-802-11/channels-frequencies-bands-bandwidth.php/802-11g.php",
+        "used_for": "2.4 GHz centers 2412..2484 cross-check",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://documentation.espressif.com/esp8266_wi-fi_channel_selection_guidelines_en.pdf",
+        "used_for": "2.4 GHz channel/center table cross-check (Espressif)",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://rftools.io/reference/bands/wifi-6-ghz/",
+        "used_for": "6 GHz formula cross-check",
+        "accessed": "2026-12-26"
+      },
+      {
+        "url": "https://support.huawei.com/enterprise/en/doc/EDOC1100389252",
+        "used_for": "6 GHz channel list cross-check (Huawei)",
+        "accessed": "2026-12-26"
+      }
+    ],
+    "notes": [
+      "5 GHz UNII-2E channel 96 (5480 MHz, band-edge 5470-5490) is omitted: not present in the US vendor lists reviewed (Cisco emob30dg, Ruckus Unleashed/One, Ubiquiti-via-OpenWrt).",
+      "2.4 GHz ch 12-14 flagged region-dependent: 12-13 ETSI/Japan (not FCC US), 14 Japan 802.11b-only.",
+      "6 GHz 20 MHz plan is 59 channels numbered 1,5,9,...,233 (center = 5950 + 5*n); a 'channel 2' at 5935 MHz mentioned by some references is not part of the standard plan and is omitted.",
+      "5 GHz DFS flags reflect US FCC rules; some domains (e.g. GB) require DFS on UNII-3 as well."
+    ]
+  },
+  "bands": {
+    "2.4": {
+      "label": "2.4 GHz",
+      "widths_mhz": [
+        20,
+        40
+      ],
+      "center_formula": "center = 2407 + 5*n MHz for n=1..13; ch 14 = 2484 MHz",
+      "channels": [
+        {
+          "channel": 1,
+          "center_mhz": 2412,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 2,
+          "center_mhz": 2417,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 3,
+          "center_mhz": 2422,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 4,
+          "center_mhz": 2427,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 5,
+          "center_mhz": 2432,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 6,
+          "center_mhz": 2437,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 7,
+          "center_mhz": 2442,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 8,
+          "center_mhz": 2447,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 9,
+          "center_mhz": 2452,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 10,
+          "center_mhz": 2457,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 11,
+          "center_mhz": 2462,
+          "dfs": false,
+          "notes": "FCC US / ETSI / Japan (802.11 b/g/n/ax); 20 MHz grid, 5 MHz spacing"
+        },
+        {
+          "channel": 12,
+          "center_mhz": 2467,
+          "dfs": false,
+          "notes": "ETSI (EU) / Japan only; not FCC US; flagged per spec \u00a78"
+        },
+        {
+          "channel": 13,
+          "center_mhz": 2472,
+          "dfs": false,
+          "notes": "ETSI (EU) / Japan only; not FCC US; flagged per spec \u00a78"
+        },
+        {
+          "channel": 14,
+          "center_mhz": 2484,
+          "dfs": false,
+          "notes": "Japan only, 802.11b (DSSS/CCK) legacy; not FCC/ETSI; flagged per spec \u00a78"
+        }
+      ]
+    },
+    "5": {
+      "label": "5 GHz",
+      "widths_mhz": [
+        20,
+        40,
+        80,
+        160
+      ],
+      "center_formula": "center = 5000 + 5*n MHz",
+      "channels": [
+        {
+          "channel": 36,
+          "center_mhz": 5180,
+          "dfs": false,
+          "notes": "UNII-1 (5150-5250 MHz); non-DFS (US FCC)"
+        },
+        {
+          "channel": 40,
+          "center_mhz": 5200,
+          "dfs": false,
+          "notes": "UNII-1 (5150-5250 MHz); non-DFS (US FCC)"
+        },
+        {
+          "channel": 44,
+          "center_mhz": 5220,
+          "dfs": false,
+          "notes": "UNII-1 (5150-5250 MHz); non-DFS (US FCC)"
+        },
+        {
+          "channel": 48,
+          "center_mhz": 5240,
+          "dfs": false,
+          "notes": "UNII-1 (5150-5250 MHz); non-DFS (US FCC)"
+        },
+        {
+          "channel": 52,
+          "center_mhz": 5260,
+          "dfs": true,
+          "notes": "UNII-2/2A (5250-5350 MHz); DFS + TPC required (US FCC)"
+        },
+        {
+          "channel": 56,
+          "center_mhz": 5280,
+          "dfs": true,
+          "notes": "UNII-2/2A (5250-5350 MHz); DFS + TPC required (US FCC)"
+        },
+        {
+          "channel": 60,
+          "center_mhz": 5300,
+          "dfs": true,
+          "notes": "UNII-2/2A (5250-5350 MHz); DFS + TPC required (US FCC)"
+        },
+        {
+          "channel": 64,
+          "center_mhz": 5320,
+          "dfs": true,
+          "notes": "UNII-2/2A (5250-5350 MHz); DFS + TPC required (US FCC)"
+        },
+        {
+          "channel": 100,
+          "center_mhz": 5500,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 104,
+          "center_mhz": 5520,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 108,
+          "center_mhz": 5540,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 112,
+          "center_mhz": 5560,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 116,
+          "center_mhz": 5580,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 120,
+          "center_mhz": 5600,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 124,
+          "center_mhz": 5620,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 128,
+          "center_mhz": 5640,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 132,
+          "center_mhz": 5660,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 136,
+          "center_mhz": 5680,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 140,
+          "center_mhz": 5700,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 144,
+          "center_mhz": 5720,
+          "dfs": true,
+          "notes": "UNII-2E (5470-5725 MHz); DFS required (US FCC)"
+        },
+        {
+          "channel": 149,
+          "center_mhz": 5745,
+          "dfs": false,
+          "notes": "UNII-3 (5725-5850 MHz); non-DFS in US FCC domain"
+        },
+        {
+          "channel": 153,
+          "center_mhz": 5765,
+          "dfs": false,
+          "notes": "UNII-3 (5725-5850 MHz); non-DFS in US FCC domain"
+        },
+        {
+          "channel": 157,
+          "center_mhz": 5785,
+          "dfs": false,
+          "notes": "UNII-3 (5725-5850 MHz); non-DFS in US FCC domain"
+        },
+        {
+          "channel": 161,
+          "center_mhz": 5805,
+          "dfs": false,
+          "notes": "UNII-3 (5725-5850 MHz); non-DFS in US FCC domain"
+        },
+        {
+          "channel": 165,
+          "center_mhz": 5825,
+          "dfs": false,
+          "notes": "UNII-3 (5725-5850 MHz); non-DFS in US FCC domain; 20 MHz only in practice"
+        }
+      ]
+    },
+    "6": {
+      "label": "6 GHz",
+      "widths_mhz": [
+        20,
+        40,
+        80,
+        160
+      ],
+      "center_formula": "center = 5950 + 5*n MHz for n = 1,5,...,233",
+      "channels": [
+        {
+          "channel": 1,
+          "center_mhz": 5955,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 5,
+          "center_mhz": 5975,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 9,
+          "center_mhz": 5995,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 13,
+          "center_mhz": 6015,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 17,
+          "center_mhz": 6035,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 21,
+          "center_mhz": 6055,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 25,
+          "center_mhz": 6075,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 29,
+          "center_mhz": 6095,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 33,
+          "center_mhz": 6115,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 37,
+          "center_mhz": 6135,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 41,
+          "center_mhz": 6155,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 45,
+          "center_mhz": 6175,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 49,
+          "center_mhz": 6195,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 53,
+          "center_mhz": 6215,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 57,
+          "center_mhz": 6235,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 61,
+          "center_mhz": 6255,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 65,
+          "center_mhz": 6275,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 69,
+          "center_mhz": 6295,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 73,
+          "center_mhz": 6315,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 77,
+          "center_mhz": 6335,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 81,
+          "center_mhz": 6355,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 85,
+          "center_mhz": 6375,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 89,
+          "center_mhz": 6395,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 93,
+          "center_mhz": 6415,
+          "dfs": false,
+          "notes": "UNII-5 (5925-6425 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 97,
+          "center_mhz": 6435,
+          "dfs": false,
+          "notes": "UNII-6 (6425-6525 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 101,
+          "center_mhz": 6455,
+          "dfs": false,
+          "notes": "UNII-6 (6425-6525 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 105,
+          "center_mhz": 6475,
+          "dfs": false,
+          "notes": "UNII-6 (6425-6525 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 109,
+          "center_mhz": 6495,
+          "dfs": false,
+          "notes": "UNII-6 (6425-6525 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 113,
+          "center_mhz": 6515,
+          "dfs": false,
+          "notes": "UNII-6 (6425-6525 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 117,
+          "center_mhz": 6535,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 121,
+          "center_mhz": 6555,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 125,
+          "center_mhz": 6575,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 129,
+          "center_mhz": 6595,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 133,
+          "center_mhz": 6615,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 137,
+          "center_mhz": 6635,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 141,
+          "center_mhz": 6655,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 145,
+          "center_mhz": 6675,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 149,
+          "center_mhz": 6695,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 153,
+          "center_mhz": 6715,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 157,
+          "center_mhz": 6735,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 161,
+          "center_mhz": 6755,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 165,
+          "center_mhz": 6775,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 169,
+          "center_mhz": 6795,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 173,
+          "center_mhz": 6815,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 177,
+          "center_mhz": 6835,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 181,
+          "center_mhz": 6855,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 185,
+          "center_mhz": 6875,
+          "dfs": false,
+          "notes": "UNII-7 (6525-6875 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 189,
+          "center_mhz": 6895,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 193,
+          "center_mhz": 6915,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 197,
+          "center_mhz": 6935,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 201,
+          "center_mhz": 6955,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 205,
+          "center_mhz": 6975,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 209,
+          "center_mhz": 6995,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 213,
+          "center_mhz": 7015,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 217,
+          "center_mhz": 7035,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 221,
+          "center_mhz": 7055,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 225,
+          "center_mhz": 7075,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 229,
+          "center_mhz": 7095,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        },
+        {
+          "channel": 233,
+          "center_mhz": 7115,
+          "dfs": false,
+          "notes": "UNII-8 (6875-7125 MHz); no DFS (no radar in 6 GHz US plan)"
+        }
+      ]
+    }
+  },
+  "overlap": {
+    "formula": "overlap_fraction(a, b) = max(0, min(hi_a, hi_b) - max(lo_a, lo_b)) / min(width_a, width_b), where lo/hi = center_mhz -/+ width_mhz/2 (implemented in rfbengine/channels.py)",
+    "properties": [
+      "symmetric (exact)",
+      "same channel + same width = 1.0",
+      "same channel, different widths = 1.0 (narrower fully contained)",
+      "disjoint spectra = 0.0",
+      "non-decreasing in each width for fixed channel pair"
+    ],
+    "examples": {
+      "2.4 GHz ch1 vs ch2, 20 MHz": 0.75,
+      "2.4 GHz ch1 vs ch2, 40 MHz": 0.875,
+      "2.4 GHz ch1 vs ch5, 20 MHz": 0.0,
+      "5 GHz ch36 vs ch40, 20 MHz": 0.0,
+      "same channel + same width": 1.0
+    }
+  }
+}

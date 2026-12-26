@@ -1,0 +1,55 @@
+{
+  "version": "1.0",
+  "generated": "2026-12-26",
+  "description": "Antenna pattern catalog for RFBench (spec \u00a74/\u00a78). Entries with beamwidth_deg = null are omnidirectional (isotropic-in-azimuth); non-null beamwidth_deg entries are directional. Elevation patterns are recorded conceptually but excluded from v1.4 math.",
+  "provenance": {
+    "type": "engineering estimates",
+    "verified": "2026-12-26",
+    "notes": [
+      "gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe).",
+      "No web verification performed: these are generic catalog archetypes, not vendor-specific SKUs; values are planning estimates labeled as such."
+    ]
+  },
+  "antennas": [
+    {
+      "id": "omni_dipole_2dbi",
+      "name": "Omnidirectional dipole (reference)",
+      "gain_dbi": 2.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional; horizontal beamwidth ~360 deg. gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). Rubber-duck style omnis typically 2-5 dBi."
+    },
+    {
+      "id": "omni_collinear_6dbi",
+      "name": "Omnidirectional collinear array",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth; collinear arrays squeeze the ELEVATION beamwidth (not modeled in v1.4 2-D math, per spec). gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). High-gain omnis typically 5-9 dBi."
+    },
+    {
+      "id": "patch_90deg",
+      "name": "Directional patch panel, 90 deg",
+      "gain_dbi": 7.0,
+      "beamwidth_deg": 90,
+      "sidelobe_db": -12,
+      "notes": "Directional patch; ~90 deg horizontal beamwidth, front-to-back typically 15-25 dB. gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). Typical patch panels 5-9 dBi at 2.4/5 GHz."
+    },
+    {
+      "id": "sector_120deg",
+      "name": "Directional sector antenna, 120 deg",
+      "gain_dbi": 9.0,
+      "beamwidth_deg": 120,
+      "sidelobe_db": -10,
+      "notes": "Directional sector; ~120 deg horizontal beamwidth. gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). Typical 120 deg sectors 7-11 dBi."
+    },
+    {
+      "id": "yagi_30deg",
+      "name": "Directional high-gain (Yagi-style), 30 deg",
+      "gain_dbi": 14.0,
+      "beamwidth_deg": 30,
+      "sidelobe_db": -15,
+      "notes": "Directional high-gain; ~30 deg horizontal beamwidth, narrow. gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). Useful for point-to-point links and long corridors; placement error is heavily penalized."
+    }
+  ]
+}
