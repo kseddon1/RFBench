@@ -18,8 +18,10 @@ Contract (docs/ARCHITECTURE.md §floor.py; goal spec §4, §5, §6):
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from rfbengine.geometry import point_in_polygon, polygon_area
@@ -103,6 +105,11 @@ class CeilingZone:
     id: str
     polygon_ft: list[list[float]]
     ceiling_height_ft: float
+    #: v1.5: zone-area name (additive, default "" keeps old bundles valid).
+    #: Field order deviates from the goal §3 snippet on purpose: a dataclass
+    #: forbids a defaulted field before non-defaulted ones, so ``name`` cannot
+    #: sit between ``id`` and ``polygon_ft``. All call sites use keywords.
+    name: str = ""
     z_order: int = 0
 
 
@@ -222,6 +229,37 @@ def _point_in_obstacle(x_ft: float, y_ft: float, ob: Obstacle) -> bool:
     return abs(lx) <= ob.width_ft / 2.0 and abs(ly) <= ob.height_ft / 2.0
 
 
+_MATERIAL_IDS: Optional[frozenset[str]] = None
+
+
+def _material_ids() -> Optional[frozenset[str]]:
+    """Known material ids from ``data/materials.json``; ``None`` = catalog
+    unreadable (the wall-material check then degrades to a no-op rather than
+    failing every floor).
+
+    Read directly with json + pathlib on purpose: importing the catalog loader
+    from :mod:`rfbengine.propagation` would create a circular import (that
+    module imports this one). Cached on first call; the data files are static
+    at runtime.
+    """
+    global _MATERIAL_IDS
+    if _MATERIAL_IDS is None:
+        path = Path(__file__).resolve().parent.parent / "data" / "materials.json"
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            entries = data.get("materials") if isinstance(data, dict) else None
+            ids = {
+                e["id"]
+                for e in (entries or [])
+                if isinstance(e, dict) and isinstance(e.get("id"), str)
+            }
+            _MATERIAL_IDS = frozenset(ids) if ids else None
+        except (OSError, ValueError):
+            _MATERIAL_IDS = None
+    return _MATERIAL_IDS
+
+
 def validate_floor(floor: FloorDesign) -> list[str]:
     """Return a list of validation problems; empty list means valid.
 
@@ -260,6 +298,7 @@ def validate_floor(floor: FloorDesign) -> list[str]:
         )
 
     seen_ids: set[str] = set()
+    known_materials = _material_ids()
     for wall in floor.walls:
         if not wall.id:
             problems.append("wall with empty id found")
@@ -268,6 +307,15 @@ def validate_floor(floor: FloorDesign) -> list[str]:
         seen_ids.add(wall.id)
         if len(wall.points_ft) < 2:
             problems.append(f"wall {wall.id!r} needs at least 2 points")
+        if (
+            known_materials is not None
+            and wall.material_id
+            and wall.material_id not in known_materials
+        ):
+            problems.append(
+                f"wall {wall.id!r} has unknown material_id {wall.material_id!r} "
+                f"(available: {sorted(known_materials)})"
+            )
 
     for ob in floor.obstacles:
         if not ob.id:
@@ -295,6 +343,11 @@ def validate_floor(floor: FloorDesign) -> list[str]:
         elif zone.id in seen_ids:
             problems.append(f"duplicate ceiling zone id: {zone.id}")
         seen_ids.add(zone.id)
+        if not isinstance(zone.name, str):
+            problems.append(
+                f"ceiling zone {zone.id!r} name must be a string "
+                f"(got {type(zone.name).__name__})"
+            )
         if len(zone.polygon_ft) < 3:
             problems.append(f"ceiling zone {zone.id!r} needs at least 3 polygon points")
         if zone.ceiling_height_ft <= 0:

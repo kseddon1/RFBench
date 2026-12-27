@@ -47,12 +47,33 @@ Readability (spec §6)
 Zone/obstacle fills use desaturated translucent brushes at ~15% alpha; AP
 labels get a pill/halo background; heatmap cells below ``min_rssi_dbm`` render
 as low-contrast slate.
+
+v1.5 additions (goal RFBench_Canvas_Tools_GOAL.md)
+---------------------------------------------------
+* Walls render with a teal pen (``#0F766E``, 2 px); obstacles/zones keep slate.
+* AP markers are small filled circles (~6 px) with the name centered ABOVE.
+* MEASURE supports press-drag-release (annotation commits on release) in
+  addition to the two-click path; committed measurements keep a dotted line +
+  distance label above it until the floor is replaced.
+* CALIBRATE asks for the known distance in a modal dialog (module-level
+  ``_ask_known_distance_ft`` seam; ``known_distance_provider`` still wins).
+* SELECT-tool left-click-hold drags an AP (undo restores the true pre-drag
+  position); right-click opens a Properties…/Delete context menu whose
+  editors push undoable ``EntityPropertyCommand``s.
+* ``entities_changed`` is emitted on every entity add/remove and property
+  edit; ``selection_changed`` on every selection change.
+* The heatmap colormap is green(strong)->yellow->red(weak); a display-only
+  signal-strength mask (``set_signal_mask``) hides out-of-range cells WITHOUT
+  touching the RF dispatcher, and a separate CCI layer renders
+  ``rfbengine.propagation.compute_cci`` output.
 """
 
 from __future__ import annotations
 
+import json
 import math
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import numpy as np
@@ -69,6 +90,11 @@ from PyQt6.QtGui import (
     QUndoCommand,
 )
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsItemGroup,
@@ -80,9 +106,25 @@ from PyQt6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
+    QInputDialog,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QSpinBox,
+    QDoubleSpinBox,
 )
 
-from rfbengine.floor import APRecord, CeilingZone, FloorDesign, Obstacle, Wall
+from rfbengine.floor import (
+    APRecord,
+    CeilingZone,
+    FloorDesign,
+    Obstacle,
+    VALID_BANDS,
+    VALID_OBSTACLE_TYPES,
+    VALID_PATTERN_PLANES,
+    VALID_WIDTHS_MHZ,
+    Wall,
+)
 from rfbengine.geometry import hit_test_distance, point_in_polygon, snap_angle_deg
 
 __all__ = [
@@ -110,22 +152,28 @@ class Tool(str, Enum):
 
 
 #: Layer keys for the spec §7 layer checkboxes (order = UI order).
+#: v1.5: "cci" (co-channel interference view) sits alongside "heatmap"
+#: (relabeled "Signal"); tests derive layer sets from LAYERS, so the new
+#: key is self-consistent everywhere.
 LAYERS: tuple[str, ...] = (
     "floor_image",
     "walls",
     "ceiling_zones",
     "ap_labels",
     "heatmap",
+    "cci",
     "validation_pins",
 )
 
-#: Human-readable layer labels (spec §7 wording).
+#: Human-readable layer labels (spec §7 wording; v1.5 goal §5.2 renames the
+#: heatmap checkbox to "Signal" and adds "CCI").
 LAYER_LABELS: dict[str, str] = {
     "floor_image": "Base Floor Image",
     "walls": "Walls",
     "ceiling_zones": "Ceiling-Height Zones",
     "ap_labels": "AP Labels/Cones",
-    "heatmap": "Heatmap Layers",
+    "heatmap": "Signal",
+    "cci": "CCI",
     "validation_pins": "Validation Pins",
 }
 
@@ -139,13 +187,29 @@ ZOOM_FACTOR: float = 1.25
 _FILL_ALPHA = int(round(0.15 * 255))  # ~15%
 _ZONE_FILL = QColor(100, 116, 139, _FILL_ALPHA)  # slate, desaturated
 _OBSTACLE_FILL = QColor(148, 163, 184, _FILL_ALPHA)
-_WALL_PEN = QPen(QColor(51, 65, 85), 2)
+#: v1.5 goal §1: walls are teal #0F766E, 2 px solid (replaces slate).
+_WALL_PEN = QPen(QColor(15, 118, 110), 2)
+#: Obstacles/zones keep the v1.4 slate stroke (goal only re-colors walls).
+_ENTITY_PEN = QPen(QColor(51, 65, 85), 2)
+_AP_MARKER_PEN = QPen(QColor(30, 58, 138), 1)
+_MEASURE_PEN = QPen(QColor(15, 118, 110), 1, Qt.PenStyle.DotLine)
 _HIGHLIGHT_PEN = QPen(QColor(234, 88, 12), 3)
 _HALO_FILL = QColor(241, 245, 249, 210)
 _AP_MARKER = QColor(37, 99, 235, 200)
 _SLATE_GREYOUT = QColor(71, 85, 105)
 
 _WALL_SNAP_MODE = "0/45/90"
+
+#: v1.5 signal-strength colormap: weak (at cutoff) -> red, mid -> yellow,
+#: strong -> green (goal §5.4). RGB triples, interpolated per cell.
+_RAMP_RED = np.array([220.0, 38.0, 38.0])
+_RAMP_YELLOW = np.array([234.0, 179.0, 8.0])
+_RAMP_GREEN = np.array([22.0, 163.0, 74.0])
+
+#: v1.5 CCI colormap: low contention -> light blue, high -> deep violet.
+_CCI_LOW = np.array([147.0, 197.0, 253.0])
+_CCI_HIGH = np.array([76.0, 29.0, 149.0])
+_CCI_ALPHA = 60
 
 
 def _next_entity_id(prefix: str, existing: list[Any]) -> str:
@@ -155,6 +219,123 @@ def _next_entity_id(prefix: str, existing: list[Any]) -> str:
     while f"{prefix}-{n}" in taken:
         n += 1
     return f"{prefix}-{n}"
+
+
+# --------------------------------------------------------------- v1.5 seams
+
+
+def _ask_known_distance_ft(parent=None) -> Optional[float]:
+    """Modal "known distance (ft)" entry for the CALIBRATE tool (goal §4.1).
+
+    Module-level seam in the same style as ``rfbui.main``'s ``_pick_*``
+    helpers: tests monkeypatch this function instead of fighting QInputDialog.
+    Returns ``None`` when the user cancels.
+    """
+    value, ok = QInputDialog.getDouble(
+        parent, "Calibrate",
+        "Enter the known distance between these two points (ft):",
+        0.0, 0.0, 1e6, 3,
+    )
+    return float(value) if ok else None
+
+
+_MATERIAL_CHOICES: Optional[list[tuple[str, str, dict[str, float]]]] = None
+_ANTENNA_CHOICES: Optional[list[tuple[str, str, float]]] = None
+
+
+def _data_file(name: str) -> Path:
+    return Path(__file__).resolve().parent.parent / "data" / name
+
+
+def _material_choices() -> list[tuple[str, str, dict[str, float]]]:
+    """ ``(id, name, {band: loss_db})`` from data/materials.json, cached."""
+    global _MATERIAL_CHOICES
+    if _MATERIAL_CHOICES is None:
+        try:
+            data = json.loads(_data_file("materials.json").read_text("utf-8"))
+            _MATERIAL_CHOICES = [
+                (e["id"], str(e.get("name", e["id"])),
+                 {str(k): float(v) for k, v in (e.get("loss_db") or {}).items()})
+                for e in data.get("materials", [])
+                if isinstance(e, dict) and isinstance(e.get("id"), str)
+            ]
+        except (OSError, ValueError, TypeError, AttributeError):
+            _MATERIAL_CHOICES = []
+    return _MATERIAL_CHOICES
+
+
+def _antenna_choices() -> list[tuple[str, str, float]]:
+    """ ``(id, name, gain_dbi)`` from data/antennas.json, cached."""
+    global _ANTENNA_CHOICES
+    if _ANTENNA_CHOICES is None:
+        try:
+            data = json.loads(_data_file("antennas.json").read_text("utf-8"))
+            _ANTENNA_CHOICES = [
+                (e["id"], str(e.get("name", e["id"])),
+                 float(e.get("gain_dbi") or 0.0))
+                for e in data.get("antennas", [])
+                if isinstance(e, dict) and isinstance(e.get("id"), str)
+            ]
+        except (OSError, ValueError, TypeError, AttributeError):
+            _ANTENNA_CHOICES = []
+    return _ANTENNA_CHOICES
+
+
+def _ap_name_from_template(defaults: dict, n: int) -> str:
+    """Name for the n-th placed AP from ``defaults.ap.name_template``."""
+    tpl = str(defaults.get("name_template", "AP {n}"))
+    try:
+        return tpl.format(n=n)
+    except (KeyError, IndexError, ValueError):
+        return f"AP {n}"
+
+
+#: RF-dirtying fields per entity kind (goal §4: property edits that change
+#: prediction must mark the dispatcher tensor-dirty). Zone height is an
+#: attribute + mounting-lock input only — the 2-D propagation math never reads
+#: ``ceiling_height_ft`` — so zone edits NEVER dirty the RF tensor. AP
+#: ``name``/``pattern_plane``/``mounting_height_ft`` are likewise non-RF in
+#: the 2-D model (elevation pattern data is metadata until 3-D lands).
+_RF_DIRTY_FIELDS: dict[str, frozenset[str]] = {
+    "wall": frozenset({"material_id"}),
+    "obstacle": frozenset({"material_id", "x_ft", "y_ft", "width_ft",
+                          "height_ft", "rotation_deg"}),
+    "zone": frozenset(),
+    "ap": frozenset({"enabled", "tx_power_dbm", "antenna_id", "band",
+                     "channel", "width_mhz", "rotation_deg", "x_ft", "y_ft"}),
+}
+
+
+class EntityPropertyCommand(QUndoCommand):
+    """Undoable property edit on one floor record (v1.5 goal §4).
+
+    ``changes`` maps field name -> new value; redo applies, undo restores.
+    Dirty routing follows :data:`_RF_DIRTY_FIELDS`; every apply also emits
+    ``entities_changed`` so the AP table and other listeners refresh.
+    """
+
+    def __init__(self, canvas: "CanvasView", kind: str, record: Any,
+                 changes: dict, text: Optional[str] = None) -> None:
+        super().__init__(text or f"Edit {kind} {getattr(record, 'id', '?')}")
+        self._canvas = canvas
+        self._kind = kind
+        self._record = record
+        self._changes = dict(changes)
+        self._old = {k: getattr(record, k) for k in changes}
+        self._dirty = bool(set(changes) & _RF_DIRTY_FIELDS.get(kind, frozenset()))
+
+    def redo(self) -> None:
+        self._apply(self._changes)
+
+    def undo(self) -> None:
+        self._apply(self._old)
+
+    def _apply(self, values: dict) -> None:
+        for k, v in values.items():
+            setattr(self._record, k, v)
+        if self._dirty:
+            self._canvas._mark_tensor()
+        self._canvas._after_property_edit(self._kind, self._record)
 
 
 # --------------------------------------------------------------------------- undo
@@ -230,6 +411,10 @@ class CanvasView(QGraphicsView):
     calibration_changed = pyqtSignal()
     #: Emitted after any entity add/remove mutation (walls/obstacles/zones/APs).
     entities_changed = pyqtSignal()
+    #: v1.5: emitted with the new selection (kind, id) or None on every
+    #: selection change (canvas click, erase, floor switch) so the MainWindow
+    #: AP table can highlight the matching row.
+    selection_changed = pyqtSignal(object)
 
     def __init__(
         self,
@@ -258,6 +443,14 @@ class CanvasView(QGraphicsView):
         #: Injectable: pixels-span -> known real distance in feet (calibration).
         self.known_distance_provider: Optional[Callable[[float], float]] = None
         self.min_rssi_dbm: float = -67.0
+        #: v1.5 display-only signal-strength mask window (goal §5.4): cells
+        #: whose predicted RSSI falls outside [mask_min_dbm, mask_max_dbm]
+        #: are hidden. NEVER touches the RF dispatcher.
+        self.mask_min_dbm: float = -100.0
+        self.mask_max_dbm: float = self.min_rssi_dbm
+        #: v1.5: default radio attributes for newly placed APs (config.yaml
+        #: ``defaults.ap``); merged over the v1.4 built-in defaults.
+        self.ap_defaults: dict = {}
 
         # in-progress drawing state (scene feet)
         self._pending_points: list[QPointF] = []
@@ -268,11 +461,25 @@ class CanvasView(QGraphicsView):
         self._measure_first: Optional[QPointF] = None
         self._selection: Optional[tuple[str, str]] = None  # (kind, id)
         self._preview_item: Optional[QGraphicsItem] = None
+        #: v1.5: persistent committed-measurement annotations (line/halo/label).
+        self._measure_annotations: list[QGraphicsItem] = []
 
         # id -> list of QGraphicsItems backing one floor record
         self._items: dict[str, list[QGraphicsItem]] = {}
         self._layer_items: dict[str, list[QGraphicsItem]] = {name: [] for name in LAYERS}
         self._heatmap_bytes: Optional[bytes] = None  # keep QImage backing alive
+        #: v1.5: last tensors rendered, kept so the display-only mask can
+        #: re-render WITHOUT an RF recompute.
+        self._heatmap_tensor: Optional[np.ndarray] = None
+        self._cci_tensor: Optional[np.ndarray] = None
+        #: v1.5: per-entity stroke item + its base pen (selection highlight
+        #: touches ONLY the stroke item — the AP label halo keeps NoPen).
+        self._stroke_item: dict[str, QGraphicsItem] = {}
+        self._stroke_kind: dict[str, str] = {}
+        self._base_pen: dict[str, QPen] = {}
+        #: v1.5: open non-modal property editors (kept alive until closed).
+        self._property_dialogs: list[QDialog] = []
+        self._last_context_menu: Optional[QMenu] = None
 
         self._cum_scale: float = 1.0
         self._update_drag_mode()
@@ -286,16 +493,22 @@ class CanvasView(QGraphicsView):
     def set_floor(self, floor: Optional[FloorDesign]) -> None:
         """Adopt a FloorDesign as the editing target; rebuild all scene items."""
         self._floor = floor
-        self._selection = None
         self._pending_points = []
         self._pending_kind = None
         self._calib_first_vp = None
         self._measure_first = None
+        self._measure_annotations = []
         self._scene.clear()
         self._items.clear()
+        self._stroke_item.clear()
+        self._stroke_kind.clear()
+        self._base_pen.clear()
         for lst in self._layer_items.values():
             lst.clear()
         self._heatmap_bytes = None
+        self._heatmap_tensor = None
+        self._cci_tensor = None
+        self._set_selection(None)
         if floor is None:
             self._scene.setSceneRect(0, 0, 1000, 1000)
             self.floor_changed.emit()
@@ -459,7 +672,36 @@ class CanvasView(QGraphicsView):
                 self._commit_obstacle_drag(self.mapToScene(event.position().toPoint()))
                 event.accept()
                 return
+            if self.tool == Tool.MEASURE and self._measure_first is not None:
+                # v1.5: press-drag-release measure commits on release.
+                self._commit_measure_drag(self.mapToScene(event.position().toPoint()))
+                event.accept()
+                return
         super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        """v1.5: right-click an entity -> Properties… / Delete context menu.
+
+        The menu is popped (non-blocking) and kept on ``_last_context_menu``
+        so headless tests can inspect/trigger its actions.
+        """
+        if self._floor is None:
+            event.ignore()
+            return
+        hit = self._hit_entity(self.mapToScene(event.pos()))
+        if hit is None:
+            event.ignore()
+            return
+        self._set_selection(hit)
+        menu = QMenu(self)
+        menu.setObjectName("entity_context_menu")
+        act_props = menu.addAction("Properties…")
+        menu.addAction("Delete")
+        act_props.triggered.connect(lambda _=False: self.show_entity_properties(*hit))
+        menu.actions()[1].triggered.connect(lambda _=False: self._remove_entity(*hit))
+        self._last_context_menu = menu
+        menu.popup(event.globalPos())
+        event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self.tool in (Tool.WALL, Tool.ZONE):
@@ -530,7 +772,10 @@ class CanvasView(QGraphicsView):
         if tool == Tool.AP_PLACE:
             ap = self._ap_at(pt)
             if ap is not None:
-                self._ap_drag = (ap, self._items[ap.id][0], (pt.x(), pt.y()))
+                # Capture the TRUE pre-drag position for undo (v1.5: dragging
+                # with SELECT uses the same command; old must be the stored
+                # position, not the grab point).
+                self._ap_drag = (ap, self._items[ap.id][0], (ap.x_ft, ap.y_ft))
             else:
                 self._place_ap(pt)
             return True
@@ -539,10 +784,15 @@ class CanvasView(QGraphicsView):
             return True
         if tool in (Tool.SELECT, Tool.ERASE):
             hit = self._hit_entity(pt)
-            self._selection = (hit[0], hit[1]) if hit else None
-            self._apply_selection_highlight()
+            self._set_selection((hit[0], hit[1]) if hit else None)
             if tool == Tool.ERASE and hit:
                 self._remove_entity(hit[0], hit[1])
+            elif tool == Tool.SELECT and hit is not None and hit[0] == "ap":
+                ap = self._selected_ap()
+                if ap is not None:
+                    # v1.5: SELECT-tool left-click-hold drags the AP.
+                    self._ap_drag = (ap, self._items[ap.id][0],
+                                     (ap.x_ft, ap.y_ft))
             return True
         return False
 
@@ -566,13 +816,15 @@ class CanvasView(QGraphicsView):
         if self._floor is None or px_dist <= 0:
             self.status_message.emit("calibration cancelled (zero pixel span)")
             return
-        if self.known_distance_provider is None:
-            self.status_message.emit(
-                "calibration: set known_distance_provider to convert span to feet")
-            return
-        known_ft = self.known_distance_provider(px_dist)
+        if self.known_distance_provider is not None:
+            known_ft = self.known_distance_provider(px_dist)
+        else:
+            # v1.5: modal "known distance (ft)" entry (module-level seam so
+            # headless tests can monkeypatch rfbui.canvas._ask_known_distance_ft).
+            known_ft = _ask_known_distance_ft(self)
         if known_ft is None or not (known_ft > 0):
-            self.status_message.emit("calibration: invalid known distance")
+            self.status_message.emit(
+                "calibration: known distance cancelled or invalid")
             return
         self.apply_calibration(known_ft / px_dist)
 
@@ -588,6 +840,7 @@ class CanvasView(QGraphicsView):
         self._scene.setSceneRect(0, 0, cal.width_px * cal.feet_per_pixel,
                                  cal.height_px * cal.feet_per_pixel)
         self._rescale_image_item()
+        self._rescale_ap_markers()
         self.calibration_changed.emit()
         self._mark_tensor()
         self.status_message.emit(
@@ -723,26 +976,28 @@ class CanvasView(QGraphicsView):
     def _place_ap(self, pt: QPointF) -> None:
         if self._floor is None:
             return
+        d = self.ap_defaults or {}
         ap = APRecord(
             id=_next_entity_id("ap", self._floor.aps),
-            name="",
+            name=_ap_name_from_template(d, len(self._floor.aps) + 1),
             enabled=True,
             x_ft=pt.x(),
             y_ft=pt.y(),
-            mounting_height_ft=self._floor.default_ceiling_height_ft,
+            mounting_height_ft=float(
+                d.get("mounting_height_ft", self._floor.default_ceiling_height_ft)),
             rotation_deg=0.0,
             pattern_plane="azimuth",
-            antenna_id="",  # empty = isotropic (propagation treats "" as None pattern)
-            band="5",
-            channel=36,
-            width_mhz=20,
-            tx_power_dbm=20.0,
+            # empty = isotropic (propagation treats "" as None pattern)
+            antenna_id=str(d.get("antenna_id", "")),
+            band=str(d.get("band", "5")),
+            channel=d.get("channel", 36),
+            width_mhz=int(d.get("width_mhz", 20)),
+            tx_power_dbm=float(d.get("tx_power_dbm", 20.0)),
             spatial_streams=2,
             guard_interval_us=800,
             est_phy_mbps=0.0,
             channel_source="manual",
         )
-        ap.name = f"AP {ap.id}"
         self._push(EntityCommand(self, "ap", ap, "add"))
 
     def _commit_ap_drag(self) -> None:
@@ -792,8 +1047,60 @@ class CanvasView(QGraphicsView):
             self._pending_points = []
             self._clear_preview()
             dist = math.hypot(pt.x() - first.x(), pt.y() - first.y())
-            self.measurement_changed.emit(dist)
-            self.status_message.emit(f"measure: {dist:.2f} ft")
+            self._commit_measurement(first, pt, dist)
+
+    def _commit_measure_drag(self, release_pt: QPointF) -> None:
+        """v1.5: MEASURE press-drag-release — the annotation commits on release.
+
+        A pure click (release at the press point) keeps the anchor so the
+        two-click path still works.
+        """
+        first = self._measure_first
+        self._measure_first = None
+        self._pending_kind = None
+        self._pending_points = []
+        self._clear_preview()
+        if first is None or self._floor is None:
+            return
+        dist = math.hypot(release_pt.x() - first.x(), release_pt.y() - first.y())
+        if dist <= 0:
+            self._measure_first = first
+            self._pending_kind = Tool.MEASURE
+            self._pending_points = [first]
+            self.status_message.emit("measure: click second point")
+            return
+        self._commit_measurement(first, release_pt, dist)
+
+    def _commit_measurement(self, a: QPointF, b: QPointF, dist: float) -> None:
+        """Shared commit for both MEASURE paths: annotation + signals."""
+        self._add_measure_annotation(a, b, dist)
+        self.measurement_changed.emit(dist)
+        self.status_message.emit(f"measure: {dist:.2f} ft")
+
+    def _add_measure_annotation(self, a: QPointF, b: QPointF, dist_ft: float) -> None:
+        """Persistent dotted line + distance label ABOVE it (v1.5 goal §4.3).
+
+        Annotations live until the floor is replaced (``set_floor`` clears
+        them); they are view artifacts, not floor geometry — no dispatcher
+        dirty, no undo entry.
+        """
+        line = self._scene.addLine(a.x(), a.y(), b.x(), b.y(), QPen(_MEASURE_PEN))
+        line.setZValue(50)
+        halo = QGraphicsRectItem()
+        halo.setBrush(QBrush(_HALO_FILL))
+        halo.setPen(QPen(Qt.PenStyle.NoPen))
+        halo.setZValue(50)
+        label = QGraphicsSimpleTextItem(f"{dist_ft:.1f} ft")
+        label.setFont(QFont("Sans", 9))
+        label.setZValue(51)
+        self._scene.addItem(halo)
+        self._scene.addItem(label)
+        mid_x = (a.x() + b.x()) / 2.0
+        mid_y = (a.y() + b.y()) / 2.0
+        br = label.boundingRect()
+        label.setPos(mid_x - br.width() / 2.0, mid_y - br.height() - 4.0)
+        self._size_halo(halo, label)
+        self._measure_annotations.extend((line, halo, label))
 
     # -- select / erase
 
@@ -850,7 +1157,7 @@ class CanvasView(QGraphicsView):
             return
         self._push(EntityCommand(self, kind, record, "remove"))
         if self._selection and self._selection[1] == ent_id:
-            self._selection = None
+            self._set_selection(None)
 
     def _find_entity(self, kind: str, ent_id: str):
         floor = self._floor
@@ -880,6 +1187,58 @@ class CanvasView(QGraphicsView):
             lst[:] = [r for r in lst if r.id != record.id]
             self._detach_entity(kind, record)
         self._mark_tensor()
+        # v1.5: keep the AP dock table (and any other listener) in sync on
+        # every add/remove — including undo/redo of those mutations.
+        self.entities_changed.emit()
+
+    def _after_property_edit(self, kind: str, record) -> None:
+        """Scene refresh + ``entities_changed`` after a property edit (v1.5)."""
+        if kind == "ap":
+            self._refresh_ap_items(record)
+        self.entities_changed.emit()
+
+    def show_entity_properties(self, kind: str, ent_id: str) -> None:
+        """Open the non-modal property editor for one entity (v1.5 goal §4).
+
+        Edits apply through :class:`EntityPropertyCommand` (undoable, dirty
+        routing per :data:`_RF_DIRTY_FIELDS`). The dialog is kept alive until
+        closed.
+        """
+        record = self._find_entity(kind, ent_id)
+        if record is None:
+            return
+        builders = {
+            "wall": _WallPropsDialog,
+            "obstacle": _ObstaclePropsDialog,
+            "zone": _ZonePropsDialog,
+            "ap": _APPropsDialog,
+        }
+        builder = builders.get(kind)
+        if builder is None:
+            return
+        dlg = builder(self, record, self.window())
+        dlg.show()
+        self._property_dialogs.append(dlg)
+        dlg.finished.connect(lambda _r=0: self._forget_props_dialog(dlg))
+
+    def _forget_props_dialog(self, dlg: QDialog) -> None:
+        if dlg in self._property_dialogs:
+            self._property_dialogs.remove(dlg)
+
+    def _rescale_ap_markers(self) -> None:
+        """Keep the ~6 px AP dot ~6 px when the calibration changes (v1.5)."""
+        r = self._ap_marker_radius_ft()
+        for ent_id, stroke in self._stroke_item.items():
+            if self._stroke_kind.get(ent_id) != "ap":
+                continue
+            items = self._items.get(ent_id)
+            if not items:
+                continue
+            marker = items[1]
+            marker.prepareGeometryChange()
+            marker.setRect(-r, -r, 2.0 * r, 2.0 * r)
+            self._position_ap_label(items[4], r)
+            self._size_halo(items[3], items[4])
 
     # ------------------------------------------------------------- scene items
 
@@ -887,6 +1246,15 @@ class CanvasView(QGraphicsView):
         if add:
             items = self._make_items_for(kind, record)
             self._items[record.id] = items
+            # v1.5: track the primary stroke item + its base pen so selection
+            # highlighting never touches the AP label halo (NoPen) or bore.
+            self._stroke_item[record.id] = items[1] if kind == "ap" else items[0]
+            self._stroke_kind[record.id] = kind
+            self._base_pen[record.id] = (
+                _AP_MARKER_PEN if kind == "ap"
+                else _WALL_PEN if kind == "wall"
+                else _ENTITY_PEN
+            )
             layer = {"wall": "walls", "obstacle": "walls", "zone": "ceiling_zones",
                      "ap": "ap_labels"}[kind]
             for item in items:
@@ -897,6 +1265,9 @@ class CanvasView(QGraphicsView):
 
     def _detach_entity(self, kind: str, record) -> None:
         items = self._items.pop(record.id, None)
+        self._stroke_item.pop(record.id, None)
+        self._stroke_kind.pop(record.id, None)
+        self._base_pen.pop(record.id, None)
         if not items:
             return
         layer = {"wall": "walls", "obstacle": "walls", "zone": "ceiling_zones",
@@ -934,7 +1305,7 @@ class CanvasView(QGraphicsView):
         item = self._scene.addRect(
             QRectF(-ob.width_ft / 2.0, -ob.height_ft / 2.0,
                   ob.width_ft, ob.height_ft),
-            QPen(_WALL_PEN), QBrush(_OBSTACLE_FILL),
+            QPen(_ENTITY_PEN), QBrush(_OBSTACLE_FILL),
         )
         item.setPos(ob.x_ft, ob.y_ft)
         item.setRotation(ob.rotation_deg)
@@ -945,16 +1316,32 @@ class CanvasView(QGraphicsView):
         from PyQt6.QtGui import QPolygonF
 
         polygon = QPolygonF([QPointF(x, y) for x, y in zone.polygon_ft])
-        item = self._scene.addPolygon(polygon, QPen(_WALL_PEN),
+        item = self._scene.addPolygon(polygon, QPen(_ENTITY_PEN),
                                       QBrush(_ZONE_FILL))
         item.setZValue(1)
         return item
 
+    def _ap_marker_radius_ft(self) -> float:
+        """v1.5: AP dot radius in scene feet so the marker is ~6 px on screen.
+
+        ``6 px * feet_per_pixel`` diameter, floored so the dot stays visible
+        on very dense calibrations; re-applied on calibration changes.
+        """
+        fpp = self._floor.calibration.feet_per_pixel if self._floor else 1.0
+        return max(3.0 * fpp, 0.1)
+
+    @staticmethod
+    def _position_ap_label(label: QGraphicsSimpleTextItem, r_ft: float) -> None:
+        """Center the AP name ABOVE the marker dot (v1.5 goal §4.4)."""
+        br = label.boundingRect()
+        label.setPos(-br.width() / 2.0, -(r_ft + 2.0 + br.height()))
+
     def _make_ap_items(self, ap: APRecord) -> list[QGraphicsItem]:
         group = QGraphicsItemGroup()
-        marker = QGraphicsEllipseItem(-1.5, -1.5, 3.0, 3.0)
+        r = self._ap_marker_radius_ft()
+        marker = QGraphicsEllipseItem(-r, -r, 2.0 * r, 2.0 * r)
         marker.setBrush(QBrush(_AP_MARKER))
-        marker.setPen(QPen(QColor(30, 58, 138), 1))
+        marker.setPen(QPen(_AP_MARKER_PEN))
         bore = QGraphicsLineItem(0, 0, 4.0, 0)
         bore.setPen(QPen(QColor(30, 58, 138), 2))
         bore.setRotation(ap.rotation_deg)
@@ -963,7 +1350,7 @@ class CanvasView(QGraphicsView):
         halo.setPen(QPen(Qt.PenStyle.NoPen))
         label = QGraphicsSimpleTextItem(ap.name or ap.id)
         label.setFont(QFont("Sans", 9))
-        label.setPos(3.0, -6.0)
+        self._position_ap_label(label, r)
         group.addToGroup(marker)
         group.addToGroup(bore)
         group.addToGroup(halo)
@@ -987,7 +1374,14 @@ class CanvasView(QGraphicsView):
         group = items[0]
         group.setPos(ap.x_ft, ap.y_ft)
         items[1].setRotation(0)  # marker ellipse: rotation-invariant
-        items[1 + 1].setRotation(ap.rotation_deg)  # bore line
+        items[2].setRotation(ap.rotation_deg)  # bore line
+        # v1.5: keep the name label in sync after property edits (goal §4).
+        label = items[4]
+        text = ap.name or ap.id
+        if label.text() != text:
+            label.setText(text)
+            self._position_ap_label(label, items[1].rect().height() / 2.0)
+            self._size_halo(items[3], label)
         # keep the label upright: rotate halo/label compensation not needed since
         # only the bore line carries rotation
 
@@ -1025,13 +1419,20 @@ class CanvasView(QGraphicsView):
     # -------------------------------------------------------------- selection
 
     def _apply_selection_highlight(self) -> None:
+        """v1.5: highlight ONLY the primary stroke item per entity (walls use
+        the teal pen as their base; obstacles/zones slate; AP markers blue).
+        The AP label halo keeps NoPen — no more boxy halo outlines."""
         sel = self._selection
-        for ent_id, items in self._items.items():
+        for ent_id, stroke in self._stroke_item.items():
             selected = sel is not None and sel[1] == ent_id
-            for item in items:
-                if isinstance(item, (QGraphicsPathItem, QGraphicsRectItem,
-                                     QGraphicsPolygonItem, QGraphicsEllipseItem)):
-                    item.setPen(_HIGHLIGHT_PEN if selected else _WALL_PEN)
+            stroke.setPen(_HIGHLIGHT_PEN if selected
+                          else self._base_pen.get(ent_id, _ENTITY_PEN))
+
+    def _set_selection(self, sel: Optional[tuple[str, str]]) -> None:
+        """Set the selection, re-highlight, and notify listeners (v1.5)."""
+        self._selection = sel
+        self._apply_selection_highlight()
+        self.selection_changed.emit(sel)
 
     @property
     def selection(self) -> Optional[tuple[str, str]]:
@@ -1141,31 +1542,41 @@ class CanvasView(QGraphicsView):
                        min_rssi_dbm: Optional[float] = None) -> None:
         """Render a (grid_y, grid_x, num_radios) RSSI tensor as the heatmap layer.
 
-        Readability (spec §6): cells below ``min_rssi_dbm`` get a low-contrast
-        slate grey-out; cells above ramp blue→red with ~15% alpha translucency.
-        Visibility toggles for this layer never dirty the dispatcher.
+        Readability (spec §6 + v1.5 goal §5.4): cells below ``min_rssi_dbm``
+        get a low-contrast slate grey-out; cells at/above the cutoff ramp
+        red (weak) -> yellow -> green (strong) with ~15% alpha. The
+        display-only signal-strength mask hides cells outside
+        ``[mask_min_dbm, mask_max_dbm]`` WITHOUT touching the RF dispatcher.
+        The tensor is stored so :meth:`set_signal_mask` can re-render it.
         """
         for item in list(self._layer_items["heatmap"]):
             self._scene.removeItem(item)
         self._layer_items["heatmap"].clear()
         self._heatmap_bytes = None
+        self._heatmap_tensor = None
         if tensor is None or tensor.ndim != 3 or tensor.size == 0:
             return
+        self._heatmap_tensor = tensor  # kept for display-mask re-render
         cutoff = self.min_rssi_dbm if min_rssi_dbm is None else min_rssi_dbm
         per_cell = tensor.max(axis=2)  # (grid_y, grid_x)
         gy, gx = per_cell.shape
         span = max(40.0, cutoff + 40.0 - cutoff)
         arr = np.empty((gy, gx, 4), dtype=np.uint8)  # BGRA rows
         lo = np.clip((per_cell - cutoff) / span, 0.0, 1.0)
-        # blue (low) -> red (high), translucent
-        r = (lo * 239).astype(np.uint8)
-        g = ((1.0 - lo) * 130).astype(np.uint8)
-        b = ((1.0 - lo) * 246).astype(np.uint8)
+        # v1.5 colormap: red (at cutoff) -> yellow (mid) -> green (strong).
+        u = lo * 2.0
+        ramp = np.where(
+            (lo < 0.5)[..., None],
+            _RAMP_RED + (_RAMP_YELLOW - _RAMP_RED) * np.clip(u, 0.0, 1.0)[..., None],
+            _RAMP_YELLOW + (_RAMP_GREEN - _RAMP_YELLOW) * np.clip(u - 1.0, 0.0, 1.0)[..., None],
+        )
         below = per_cell < cutoff
-        arr[..., 0] = np.where(below, _SLATE_GREYOUT.blue(), b)
-        arr[..., 1] = np.where(below, _SLATE_GREYOUT.green(), g)
-        arr[..., 2] = np.where(below, _SLATE_GREYOUT.red(), r)
-        arr[..., 3] = np.where(below, 30, _FILL_ALPHA)
+        # v1.5 display-only mask: hide cells outside [mask_min, mask_max].
+        hidden = (per_cell < self.mask_min_dbm) | (per_cell > self.mask_max_dbm)
+        arr[..., 0] = np.where(below, _SLATE_GREYOUT.blue(), ramp[..., 2])
+        arr[..., 1] = np.where(below, _SLATE_GREYOUT.green(), ramp[..., 1])
+        arr[..., 2] = np.where(below, _SLATE_GREYOUT.red(), ramp[..., 0])
+        arr[..., 3] = np.where(hidden, 0, np.where(below, 30, _FILL_ALPHA))
         self._heatmap_bytes = arr.tobytes()
         image = QImage(arr.tobytes(), gx, gy, QImage.Format.Format_ARGB32)
         pixmap = QPixmap.fromImage(image)
@@ -1180,8 +1591,325 @@ class CanvasView(QGraphicsView):
         item.setZValue(0)
         self._register_layer_item("heatmap", item)
 
+    def set_signal_mask(self, min_dbm: float, max_dbm: float) -> None:
+        """Display-only signal-strength window (v1.5 goal §5.4).
+
+        Hides cells whose predicted RSSI falls outside ``[min_dbm, max_dbm]``
+        by re-rendering the LAST computed tensor. NEVER marks the dispatcher
+        dirty — masking is view state, like the layer checkboxes (goal §8):
+        moving the sliders triggers no RF recompute.
+        """
+        self.mask_min_dbm = float(min_dbm)
+        self.mask_max_dbm = float(max_dbm)
+        if self._heatmap_tensor is not None:
+            self.render_heatmap(self._heatmap_tensor)
+
+    def render_cci(self, tensor2d: Optional[np.ndarray]) -> None:
+        """Render a (grid_y, grid_x) CCI score tensor as its own layer (v1.5).
+
+        Blues -> violets with intensity; score-0 cells are transparent. The
+        signal-strength mask does NOT apply here (CCI scores are not dBm —
+        documented choice). Visibility toggles never dirty the dispatcher.
+        """
+        for item in list(self._layer_items["cci"]):
+            self._scene.removeItem(item)
+        self._layer_items["cci"].clear()
+        self._cci_tensor = None
+        if tensor2d is None or tensor2d.ndim != 2 or tensor2d.size == 0:
+            return
+        self._cci_tensor = tensor2d
+        score = tensor2d
+        gy, gx = score.shape
+        mx = float(score.max())
+        t = np.clip(score / mx, 0.0, 1.0) if mx > 0 else np.zeros_like(score)
+        rgb = _CCI_LOW + (_CCI_HIGH - _CCI_LOW) * t[..., None]
+        nonzero = score > 0
+        arr = np.empty((gy, gx, 4), dtype=np.uint8)  # BGRA rows
+        arr[..., 0] = np.where(nonzero, rgb[..., 2], 0)  # B
+        arr[..., 1] = np.where(nonzero, rgb[..., 1], 0)  # G
+        arr[..., 2] = np.where(nonzero, rgb[..., 0], 0)  # R
+        arr[..., 3] = np.where(nonzero, _CCI_ALPHA, 0)
+        image = QImage(arr.tobytes(), gx, gy, QImage.Format.Format_ARGB32)
+        pixmap = QPixmap.fromImage(image)
+        item = self._scene.addPixmap(pixmap)
+        extent = self._scene.sceneRect()
+        item.setPos(extent.topLeft())
+        item.setTransform(
+            QTransform.fromScale(extent.width() / gx, extent.height() / gy)
+        )
+        item.setZValue(0)
+        self._register_layer_item("cci", item)
+
     def clear_heatmap(self) -> None:
         for item in list(self._layer_items["heatmap"]):
             self._scene.removeItem(item)
         self._layer_items["heatmap"].clear()
         self._heatmap_bytes = None
+        self._heatmap_tensor = None
+
+
+# ------------------------------------------------------- v1.5 property dialogs
+# Non-modal editors for right-click "Properties…" (goal §4). Every edit
+# applies through EntityPropertyCommand (undoable); the canvas owns their
+# lifetime via _property_dialogs. Field order matches the goal §4 table.
+
+
+class _PropsDialogBase(QDialog):
+    """Common chrome: non-modal, Ok/Cancel buttons, form layout."""
+
+    def __init__(self, canvas: "CanvasView", title: str, parent=None) -> None:
+        super().__init__(parent or canvas.window())
+        self._canvas = canvas
+        self.setModal(False)
+        self.setWindowTitle(title)
+        self._form = QFormLayout(self)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._apply_and_accept)
+        buttons.rejected.connect(self.reject)
+        self._form.addRow(buttons)
+        self.setObjectName("props_dialog")
+
+    def _apply_and_accept(self) -> None:
+        self._apply()
+        self.accept()
+
+    def _apply(self) -> None:  # pragma: no cover - overridden
+        pass
+
+
+class _WallPropsDialog(_PropsDialogBase):
+    """Wall properties: material selection (goal §4.1)."""
+
+    def __init__(self, canvas: "CanvasView", wall, parent=None) -> None:
+        super().__init__(canvas, f"Wall properties — {wall.id}", parent)
+        self._wall = wall
+        self.material_combo = QComboBox()
+        self.material_combo.setObjectName("prop_material")
+        for mid, name, losses in _material_choices():
+            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
+                              for b in ("2.4", "5", "6"))
+            self.material_combo.addItem(f"{name} ({mid}) — {bands}", mid)
+        idx = self.material_combo.findData(wall.material_id)
+        if idx >= 0:
+            self.material_combo.setCurrentIndex(idx)
+        self._form.addRow("Material:", self.material_combo)
+
+    def _apply(self) -> None:
+        mid = self.material_combo.currentData()
+        if mid is not None and mid != self._wall.material_id:
+            self._canvas._push(EntityPropertyCommand(
+                self._canvas, "wall", self._wall,
+                {"material_id": str(mid)}))
+
+
+class _ObstaclePropsDialog(_PropsDialogBase):
+    """Obstacle properties: type, material, blocking, dimensions (goal §4.2)."""
+
+    def __init__(self, canvas: "CanvasView", obstacle, parent=None) -> None:
+        super().__init__(canvas, f"Obstacle properties — {obstacle.id}", parent)
+        self._obstacle = obstacle
+        self.type_combo = QComboBox()
+        self.type_combo.setObjectName("prop_type")
+        for t in VALID_OBSTACLE_TYPES:
+            self.type_combo.addItem(t)
+        self.type_combo.setCurrentText(str(obstacle.type))
+        self._form.addRow("Type:", self.type_combo)
+
+        self.material_combo = QComboBox()
+        self.material_combo.setObjectName("prop_material")
+        self.material_combo.addItem("(no material — lossless)", None)
+        for mid, name, losses in _material_choices():
+            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
+                              for b in ("2.4", "5", "6"))
+            self.material_combo.addItem(f"{name} ({mid}) — {bands}", mid)
+        idx = self.material_combo.findData(obstacle.material_id)
+        if idx >= 0:
+            self.material_combo.setCurrentIndex(idx)
+        self._form.addRow("Material:", self.material_combo)
+
+        self.blocks_check = QCheckBox("Blocks AP placement")
+        self.blocks_check.setChecked(bool(obstacle.blocks_ap_placement))
+        self._form.addRow(self.blocks_check)
+
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(0.1, 1e6)
+        self.width_spin.setDecimals(2)
+        self.width_spin.setValue(float(obstacle.width_ft))
+        self._form.addRow("Width (ft):", self.width_spin)
+
+        self.height_spin = QDoubleSpinBox()
+        self.height_spin.setRange(0.1, 1e6)
+        self.height_spin.setDecimals(2)
+        self.height_spin.setValue(float(obstacle.height_ft))
+        self._form.addRow("Height (ft):", self.height_spin)
+
+    def _apply(self) -> None:
+        changes: dict = {}
+        new_type = self.type_combo.currentText()
+        if new_type != self._obstacle.type:
+            changes["type"] = new_type
+        new_mat = self.material_combo.currentData()
+        if new_mat != self._obstacle.material_id:
+            changes["material_id"] = new_mat
+        new_blocks = self.blocks_check.isChecked()
+        if new_blocks != bool(self._obstacle.blocks_ap_placement):
+            changes["blocks_ap_placement"] = new_blocks
+        new_w = float(self.width_spin.value())
+        if new_w != self._obstacle.width_ft:
+            changes["width_ft"] = new_w
+        new_h = float(self.height_spin.value())
+        if new_h != self._obstacle.height_ft:
+            changes["height_ft"] = new_h
+        if changes:
+            self._canvas._push(EntityPropertyCommand(
+                self._canvas, "obstacle", self._obstacle, changes))
+
+
+class _ZonePropsDialog(_PropsDialogBase):
+    """Ceiling-zone properties: name, height, z-order (goal §4.3).
+
+    Zone edits NEVER dirty the RF tensor (see _RF_DIRTY_FIELDS["zone"]).
+    """
+
+    def __init__(self, canvas: "CanvasView", zone, parent=None) -> None:
+        super().__init__(canvas, f"Zone properties — {zone.id}", parent)
+        self._zone = zone
+        self.name_edit = QLineEdit(zone.name)
+        self.name_edit.setObjectName("prop_name")
+        self._form.addRow("Name:", self.name_edit)
+
+        self.height_spin = QDoubleSpinBox()
+        self.height_spin.setRange(0.1, 1e5)
+        self.height_spin.setDecimals(2)
+        self.height_spin.setValue(float(zone.ceiling_height_ft))
+        self._form.addRow("Ceiling height (ft):", self.height_spin)
+
+        self.zorder_spin = QSpinBox()
+        self.zorder_spin.setRange(0, 1_000_000)
+        self.zorder_spin.setValue(int(zone.z_order))
+        self._form.addRow("Z-order:", self.zorder_spin)
+
+    def _apply(self) -> None:
+        changes: dict = {}
+        new_name = self.name_edit.text()
+        if new_name != self._zone.name:
+            changes["name"] = new_name
+        new_h = float(self.height_spin.value())
+        if new_h != self._zone.ceiling_height_ft:
+            changes["ceiling_height_ft"] = new_h
+        new_z = int(self.zorder_spin.value())
+        if new_z != self._zone.z_order:
+            changes["z_order"] = new_z
+        if changes:
+            self._canvas._push(EntityPropertyCommand(
+                self._canvas, "zone", self._zone, changes))
+
+
+class _APPropsDialog(_PropsDialogBase):
+    """AP properties: radio attributes (goal §4.4 table order)."""
+
+    def __init__(self, canvas: "CanvasView", ap, parent=None) -> None:
+        super().__init__(canvas, f"AP properties — {ap.id}", parent)
+        self._ap = ap
+
+        self.name_edit = QLineEdit(ap.name or ap.id)
+        self.name_edit.setObjectName("prop_name")
+        self._form.addRow("Name:", self.name_edit)
+
+        self.antenna_combo = QComboBox()
+        self.antenna_combo.setObjectName("prop_antenna")
+        self.antenna_combo.addItem("Isotropic (0 dBi)", "")
+        for aid, name, gain in _antenna_choices():
+            self.antenna_combo.addItem(f"{name} ({aid}, {gain} dBi)", aid)
+        idx = self.antenna_combo.findData(ap.antenna_id)
+        if idx >= 0:
+            self.antenna_combo.setCurrentIndex(idx)
+        self._form.addRow("Antenna:", self.antenna_combo)
+
+        self.tx_spin = QDoubleSpinBox()
+        self.tx_spin.setRange(-100.0, 60.0)
+        self.tx_spin.setDecimals(1)
+        self.tx_spin.setValue(float(ap.tx_power_dbm))
+        self._form.addRow("TX power (dBm):", self.tx_spin)
+
+        self.rotation_spin = QDoubleSpinBox()
+        self.rotation_spin.setRange(0.0, 359.0)
+        self.rotation_spin.setDecimals(1)
+        self.rotation_spin.setValue(float(ap.rotation_deg))
+        self._form.addRow("Rotation (deg):", self.rotation_spin)
+
+        self.pattern_combo = QComboBox()
+        self.pattern_combo.setObjectName("prop_pattern_plane")
+        for p in VALID_PATTERN_PLANES:
+            self.pattern_combo.addItem(p)
+        self.pattern_combo.setCurrentText(str(ap.pattern_plane))
+        self._form.addRow("Pattern plane:", self.pattern_combo)
+
+        self.band_combo = QComboBox()
+        self.band_combo.setObjectName("prop_band")
+        for b in VALID_BANDS:
+            self.band_combo.addItem(b)
+        self.band_combo.setCurrentText(str(ap.band))
+        self._form.addRow("Band:", self.band_combo)
+
+        self.channel_spin = QSpinBox()
+        self.channel_spin.setRange(1, 233)
+        self.channel_spin.setValue(int(ap.channel))
+        self._form.addRow("Channel:", self.channel_spin)
+
+        self.width_combo = QComboBox()
+        self.width_combo.setObjectName("prop_width")
+        for w in VALID_WIDTHS_MHZ:
+            self.width_combo.addItem(f"{w}", w)
+        idx = self.width_combo.findData(int(ap.width_mhz))
+        if idx >= 0:
+            self.width_combo.setCurrentIndex(idx)
+        self._form.addRow("Width (MHz):", self.width_combo)
+
+        self.height_spin = QDoubleSpinBox()
+        self.height_spin.setRange(0.0, 1e5)
+        self.height_spin.setDecimals(2)
+        self.height_spin.setValue(float(ap.mounting_height_ft))
+        self._form.addRow("Mounting height (ft):", self.height_spin)
+
+        self.enabled_check = QCheckBox("Enabled")
+        self.enabled_check.setChecked(bool(ap.enabled))
+        self._form.addRow(self.enabled_check)
+
+    def _apply(self) -> None:
+        changes: dict = {}
+        new_name = self.name_edit.text()
+        if new_name != self._ap.name:
+            changes["name"] = new_name
+        new_ant = self.antenna_combo.currentData()
+        if new_ant != self._ap.antenna_id:
+            changes["antenna_id"] = new_ant
+        new_tx = float(self.tx_spin.value())
+        if new_tx != self._ap.tx_power_dbm:
+            changes["tx_power_dbm"] = new_tx
+        new_rot = float(self.rotation_spin.value())
+        if new_rot != self._ap.rotation_deg:
+            changes["rotation_deg"] = new_rot
+        new_plane = self.pattern_combo.currentText()
+        if new_plane != self._ap.pattern_plane:
+            changes["pattern_plane"] = new_plane
+        new_band = self.band_combo.currentText()
+        if new_band != self._ap.band:
+            changes["band"] = new_band
+        new_ch = int(self.channel_spin.value())
+        if new_ch != self._ap.channel:
+            changes["channel"] = new_ch
+        new_w = int(self.width_combo.currentData())
+        if new_w != self._ap.width_mhz:
+            changes["width_mhz"] = new_w
+        new_h = float(self.height_spin.value())
+        if new_h != self._ap.mounting_height_ft:
+            changes["mounting_height_ft"] = new_h
+        new_en = self.enabled_check.isChecked()
+        if new_en != bool(self._ap.enabled):
+            changes["enabled"] = new_en
+        if changes:
+            self._canvas._push(EntityPropertyCommand(
+                self._canvas, "ap", self._ap, changes))

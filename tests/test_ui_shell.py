@@ -359,7 +359,9 @@ def test_export_action_opens_modeless_dialog_with_project():
     win.close()
 
 
-def test_vlm_panel_docked_right_and_tracks_floor_switch():
+def test_vlm_panel_docked_left_and_tracks_floor_switch():
+    """v1.5 goal §6: ALL docks live in the LEFT area, tabified as one
+    sidebar: Layers / APs / VLM / Signal Strength."""
     from rfbengine.floor import ProjectDesign
 
     f1, f2 = make_floor("f1", "Floor 1"), make_floor("f2", "Floor 2")
@@ -370,7 +372,11 @@ def test_vlm_panel_docked_right_and_tracks_floor_switch():
     panel = win.vlm_panel
     assert isinstance(panel, OptimizationPanel)
     assert isinstance(panel, QDockWidget)
-    assert win.dockWidgetArea(panel) == Qt.DockWidgetArea.RightDockWidgetArea
+    assert win.dockWidgetArea(panel) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert win.dockWidgetArea(win.ap_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert win.dockWidgetArea(win.signal_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert win.dockWidgetArea(win.findChild(QDockWidget, "layers_dock")) == \
+        Qt.DockWidgetArea.LeftDockWidgetArea
     # engine_available reflects the real engine module (rfbengine.optimizer)
     import rfbengine.optimizer  # noqa: F401
 

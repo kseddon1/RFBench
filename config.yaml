@@ -9,7 +9,24 @@ grid:
   feet_per_cell: 1.0
 metrics:
   min_rssi_dbm: -67.0
+
 optimizer:
   min_delta_pct: 0.5
   max_iterations: 20
   convergence_delta_pct: 0.1
+
+# v1.5: default radio attributes for newly placed APs (canvas AP_PLACE tool).
+# The canvas merges these over its built-in defaults; absent keys fall back to
+# the v1.4 values (band 5, ch 36, 20 MHz, 20 dBm, height = floor default).
+# NOTE: antenna_id omni_dipole_2dbi (gain 2.0 dBi) is the goal-specified
+# default; v1.4 placed isotropic ("" , 0 dBi), so placed-AP RSSI is +2 dB
+# relative to v1.4 until edited.
+defaults:
+  ap:
+    name_template: "AP {n}"
+    antenna_id: "omni_dipole_2dbi"
+    tx_power_dbm: 20.0
+    band: "5"
+    channel: 36
+    width_mhz: 20
+    mounting_height_ft: 10.0

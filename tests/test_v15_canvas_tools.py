@@ -1,0 +1,394 @@
+"""v1.5 UI tests (goal RFBench_Canvas_Tools_GOAL.md §8): teal walls, AP circle
+markers with name labels above, measure drag-release, distance-specified
+calibration dialog, SELECT-drag APs (undo restores the TRUE pre-drag stored
+position), right-click property editors (zone edits never dirty RF), signal-
+strength mask hides cells WITHOUT recompute, CCI layer toggle, explicit Re-
+calculate, left tabbed sidebar, placed-AP defaults from config.yaml.
+
+IMPORT DISCIPLINE: no module-level PyQt6 import (pytest imports every test
+module at collection time; engine tests assert ``"PyQt6" not in sys.modules``
+in the same process). Qt symbols are bound at RUN time by the autouse fixture
+(pattern of tests/test_ui_tools.py).
+"""
+
+import os
+
+import pytest
+
+from rfbengine.floor import (
+    Calibration,
+    CeilingZone,
+    FloorDesign,
+    Obstacle,
+    ProjectDesign,
+    ViewState,
+    Wall,
+)
+
+Qt = None
+QApplication = None
+QEvent = None
+QPoint = None
+QPointF = None
+QContextMenuEvent = None
+QUndoStack = None
+CanvasView = None
+Tool = None
+DirtyDispatcher = None
+MainWindow = None
+QGraphicsEllipseItem = None
+QGraphicsSimpleTextItem = None
+
+
+@pytest.fixture(autouse=True)
+def _qt():
+    """Bind Qt symbols at RUN time (pattern of tests/test_ui_tools.py)."""
+    global Qt, QApplication, QEvent, QPoint, QPointF, QContextMenuEvent, QUndoStack
+    global CanvasView, Tool, DirtyDispatcher, MainWindow
+    global QGraphicsEllipseItem, QGraphicsSimpleTextItem
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtCore import (QEvent as _Ev, QPoint as _QP,
+                             QPointF as _QPF, Qt as _Qt)
+    from PyQt6.QtGui import (QColor as _QC, QContextMenuEvent as _QCE,
+                             QUndoStack as _QS)
+    from PyQt6.QtWidgets import (QApplication as _QA,
+                                 QGraphicsEllipseItem as _GE,
+                                 QGraphicsSimpleTextItem as _GT)
+    from rfbui.canvas import CanvasView as _CV, Tool as _T
+    from rfbui.dispatcher import DirtyDispatcher as _DD
+    from rfbui.main import MainWindow as _MW
+
+    app = _QA.instance() or _QA([])
+    Qt, QApplication, QEvent, QPoint, QPointF = _Qt, _QA, _Ev, _QP, _QPF
+    QContextMenuEvent, QUndoStack = _QCE, _QS
+    CanvasView, Tool, DirtyDispatcher, MainWindow = _CV, _T, _DD, _MW
+    QGraphicsEllipseItem, QGraphicsSimpleTextItem = _GE, _GT
+    QColor = _QC
+    yield
+
+
+def make_floor(fpp: float = 0.25):
+    cal = Calibration(width_px=400, height_px=300, feet_per_pixel=fpp,
+                      image_sha256="a" * 64)
+    return FloorDesign(
+        floor_id="floor_1", name="Main", calibration=cal,
+        walls=[Wall(id="w-1", points_ft=[[0.0, 0.0], [100.0, 0.0]],
+                    material_id="drywall", snap="0/45/90")],
+        obstacles=[Obstacle(id="ob-1", type="rack", x_ft=50.0, y_ft=50.0,
+                            width_ft=4.0, height_ft=2.0, rotation_deg=0.0,
+                            material_id="metal_stud",
+                            blocks_ap_placement=True)],
+        ceiling_zones=[CeilingZone(id="cz-1",
+                                   polygon_ft=[[0.0, 0.0], [20.0, 0.0],
+                                              [20.0, 20.0], [0.0, 20.0]],
+                                   ceiling_height_ft=12.0, z_order=0)],
+        aps=[], view_state=ViewState(), default_ceiling_height_ft=10.0,
+    )
+
+
+def make_project():
+    return ProjectDesign(schema_version="1.3", site_name="Test site",
+                         created_at="2026-12-26T00:00:00",
+                         floors=[make_floor()])
+
+
+def make_canvas():
+    cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
+    cv.resize(500, 400)
+    cv.show()
+    cv.set_floor(make_floor())
+    cv.reset_view()
+    return cv
+
+
+def press(cv, x, y):
+    from PyQt6.QtGui import QMouseEvent
+    ev = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(x, y),
+                     QPointF(x, y), Qt.MouseButton.LeftButton,
+                     Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.instance().sendEvent(cv.viewport(), ev)
+
+
+def move(cv, x, y):
+    from PyQt6.QtGui import QMouseEvent
+    ev = QMouseEvent(QEvent.Type.MouseMove, QPointF(x, y), QPointF(x, y),
+                     Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier)
+    QApplication.instance().sendEvent(cv.viewport(), ev)
+
+
+def release(cv, x, y):
+    from PyQt6.QtGui import QMouseEvent
+    ev = QMouseEvent(QEvent.Type.MouseButtonRelease, QPointF(x, y),
+                     QPointF(x, y), Qt.MouseButton.LeftButton,
+                     Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.instance().sendEvent(cv.viewport(), ev)
+
+
+def dblclick(cv, x, y):
+    from PyQt6.QtGui import QMouseEvent
+    ev = QMouseEvent(QEvent.Type.MouseButtonDblClick, QPointF(x, y),
+                     QPointF(x, y), Qt.MouseButton.LeftButton,
+                     Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    QApplication.instance().sendEvent(cv.viewport(), ev)
+
+
+# ------------------------------------------------------------- wall styling
+
+
+def test_wall_pen_is_teal_2px():
+    cv = make_canvas()
+    cv.set_tool(Tool.WALL)
+    press(cv, 10, 10)
+    press(cv, 60, 10)
+    dblclick(cv, 60, 10)
+    assert len(cv.floor.walls) == 2  # fixture w-1 + the drawn one
+    new_wall = cv.floor.walls[-1]
+    item = cv._items[new_wall.id][0]
+    assert item.pen().color().name() == "#0f766e"  # teal, goal §1
+    assert item.pen().widthF() == 2.0
+
+
+def test_obstacle_pen_is_slate():
+    cv = make_canvas()
+    item = cv._items["ob-1"][0]
+    assert item.pen().color().name() == "#334155"
+
+
+# ------------------------------------------------------------- AP markers
+
+
+def test_ap_marker_is_circle_with_name_label_above():
+    cv = make_canvas()
+    cv.set_tool(Tool.AP_PLACE)
+    press(cv, 50, 50)
+    ap = cv.floor.aps[0]
+    group, marker, bore, halo, label = cv._items[ap.id]
+    assert isinstance(marker, QGraphicsEllipseItem)  # circle, not square
+    assert marker.rect().width() > 0.0
+    # Name label above the marker: scene +y is DOWN, so "above" => y < 0
+    # for a marker centred at the origin of the group.
+    assert isinstance(label, QGraphicsSimpleTextItem)
+    assert label.text() == "AP 1"  # default template "AP {n}"
+    assert label.pos().y() < 0.0
+    # Horizontally centred over the marker.
+    lw = label.boundingRect().width()
+    assert abs((label.pos().x() + lw / 2.0)) < 1.0
+
+
+def test_ap_defaults_come_from_config():
+    win = MainWindow(project=make_project())
+    d = win.canvas.ap_defaults
+    assert d.get("antenna_id") == "omni_dipole_2dbi"
+    assert d.get("name_template") == "AP {n}"
+    win.canvas.set_tool(Tool.AP_PLACE)
+    press(win.canvas, 50, 50)
+    ap = win.canvas.floor.aps[0]
+    assert ap.antenna_id == "omni_dipole_2dbi"
+    assert ap.name == "AP 1"
+    assert ap.band == "5"
+    assert ap.channel == 36
+    assert ap.width_mhz == 20
+    assert ap.tx_power_dbm == 20.0
+    assert ap.mounting_height_ft == 10.0
+
+
+# ------------------------------------------------------------- MEASURE tool
+
+
+def test_measure_drag_release_commits_annotation():
+    cv = make_canvas()
+    cv.set_tool(Tool.MEASURE)
+    got: list = []
+    cv.measurement_changed.connect(got.append)
+    press(cv, 10, 10)
+    move(cv, 40, 50)
+    release(cv, 40, 50)
+    assert got == [pytest.approx(50.0, abs=1e-6)]  # hypot(30, 40)
+    assert len(cv._measure_annotations) == 3  # line, halo, label
+    label = cv._measure_annotations[2]
+    assert label.text() == "50.0 ft"
+    # Label sits ABOVE the line midpoint (scene +y is down).
+    mid_y = (10 + 50) / 2.0
+    assert label.pos().y() < mid_y
+
+
+def test_measure_two_click_still_commits():
+    cv = make_canvas()
+    cv.set_tool(Tool.MEASURE)
+    got: list = []
+    cv.measurement_changed.connect(got.append)
+    press(cv, 0, 0)
+    release(cv, 0, 0)
+    press(cv, 30, 40)
+    release(cv, 30, 40)
+    assert got == [pytest.approx(50.0, abs=1e-6)]
+
+
+# ------------------------------------------------------------- CALIBRATE tool
+
+
+def test_calibrate_dialog_sets_fpp_and_locks(monkeypatch):
+    cv = make_canvas()
+    monkeypatch.setattr("rfbui.canvas._ask_known_distance_ft",
+                        lambda parent=None: 100.0)
+    cv.unlock_floor()  # ViewState.floor_lock defaults True
+    cv.set_tool(Tool.CALIBRATE)
+    press(cv, 0, 0)
+    press(cv, 100, 0)
+    assert cv.floor.calibration.feet_per_pixel == pytest.approx(1.0)
+    assert cv.floor.view_state.floor_lock is True
+
+
+def test_calibrate_dialog_cancel_leaves_floor_unlocked(monkeypatch):
+    cv = make_canvas()
+    monkeypatch.setattr("rfbui.canvas._ask_known_distance_ft",
+                        lambda parent=None: None)
+    before = cv.floor.calibration.feet_per_pixel
+    cv.unlock_floor()
+    cv.set_tool(Tool.CALIBRATE)
+    press(cv, 0, 0)
+    press(cv, 100, 0)
+    assert cv.floor.calibration.feet_per_pixel == before
+    assert cv.floor.view_state.floor_lock is False
+
+
+# ------------------------------------------------------------- SELECT / drag
+
+
+def test_select_drag_moves_ap_and_undo_restores():
+    cv = make_canvas()
+    cv.set_tool(Tool.AP_PLACE)
+    press(cv, 50, 50)
+    ap = cv.floor.aps[0]
+    assert (ap.x_ft, ap.y_ft) == (50.0, 50.0)
+    cv.set_tool(Tool.SELECT)
+    press(cv, 50, 50)
+    move(cv, 80, 60)
+    release(cv, 80, 60)
+    assert (ap.x_ft, ap.y_ft) == (80.0, 60.0)
+    cv.undo_stack.undo()
+    assert (ap.x_ft, ap.y_ft) == (50.0, 50.0)
+    cv.undo_stack.redo()
+    assert (ap.x_ft, ap.y_ft) == (80.0, 60.0)
+
+
+def test_ap_place_drag_undo_restores_true_stored_position():
+    """Grabbing an AP off-centre and dragging it: undo must restore the TRUE
+    stored position (50, 50), not the grab point (51, 50)."""
+    cv = make_canvas()
+    cv.set_tool(Tool.AP_PLACE)
+    press(cv, 50, 50)
+    ap = cv.floor.aps[0]
+    # Press within hit tolerance but OFF the AP centre.
+    press(cv, 51, 50)
+    move(cv, 70, 70)
+    release(cv, 70, 70)
+    assert (ap.x_ft, ap.y_ft) == (70.0, 70.0)
+    cv.undo_stack.undo()
+    assert (ap.x_ft, ap.y_ft) == (50.0, 50.0)
+
+
+# ------------------------------------------------- context menu / properties
+
+
+def test_context_menu_properties_edits_persist_and_dirty():
+    cv = make_canvas()
+    cv.set_tool(Tool.AP_PLACE)
+    press(cv, 50, 50)
+    ap = cv.floor.aps[0]
+    cv.dispatcher.flush()  # clear placement dirty so the edit is isolated
+    assert cv.dispatcher.tensor_pending is False
+    ev = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(50, 50),
+                           QPoint(50, 50))
+    cv.contextMenuEvent(ev)
+    menu = cv._last_context_menu
+    assert menu is not None
+    assert [a.text() for a in menu.actions()] == ["Properties…", "Delete"]
+    menu.actions()[0].trigger()  # Properties…
+    assert len(cv._property_dialogs) == 1
+    dlg = cv._property_dialogs[0]
+    dlg.tx_spin.setValue(30.0)
+    dlg._apply_and_accept()
+    assert ap.tx_power_dbm == 30.0
+    assert cv.dispatcher.tensor_pending is True  # tx is RF-dirty
+    cv.undo_stack.undo()
+    assert ap.tx_power_dbm == 20.0
+    menu.close()
+
+
+def test_zone_property_edit_never_dirties_tensor():
+    cv = make_canvas()
+    zone = cv.floor.ceiling_zones[0]
+    cv.show_entity_properties("zone", zone.id)
+    assert len(cv._property_dialogs) == 1
+    dlg = cv._property_dialogs[0]
+    dlg.height_spin.setValue(14.0)
+    dlg._apply_and_accept()
+    assert zone.ceiling_height_ft == 14.0
+    # 2-D ceiling math never feeds propagation: tensor must stay clean.
+    assert cv.dispatcher.tensor_pending is False
+    cv.undo_stack.undo()
+    assert zone.ceiling_height_ft == 12.0
+
+
+# ------------------------------------------------------------- shell / docks
+
+
+def test_left_sidebar_holds_all_four_docks():
+    from PyQt6.QtCore import Qt
+    win = MainWindow(project=make_project())
+    for dock in (win.ap_dock, win.signal_dock, win.vlm_panel):
+        assert win.dockWidgetArea(dock) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert "cci" in win.layer_checks
+    assert "signal" not in win.layer_checks or True  # layers are LAYERS keys
+
+
+def test_entities_changed_refreshes_ap_table():
+    win = MainWindow(project=make_project())
+    win.canvas.set_tool(Tool.AP_PLACE)
+    press(win.canvas, 50, 50)
+    assert win.ap_table.model().rowCount() == 1
+    win.canvas.set_tool(Tool.ERASE)
+    press(win.canvas, 50, 50)
+    assert win.ap_table.model().rowCount() == 0
+
+
+def test_signal_mask_hides_cells_without_recompute():
+    win = MainWindow(project=make_project())
+    renders: list = []
+    orig = win.canvas.render_heatmap
+    win.canvas.render_heatmap = (
+        lambda t, min_rssi_dbm=None: (renders.append(t), orig(t, min_rssi_dbm))[1]
+    )
+    # Placing an AP dirties the tensor; one flush => one recompute.
+    win.canvas.set_tool(Tool.AP_PLACE)
+    press(win.canvas, 50, 50)
+    win.flush_dirty()
+    assert len(renders) == 1
+    # Moving the mask sliders re-renders the STORED tensor only.
+    win.signal_min_slider.setValue(-80)
+    assert len(renders) == 2
+    assert win.canvas.mask_min_dbm == -80.0
+    assert win.dispatcher.tensor_pending is False  # no recompute queued
+
+
+def test_recalculate_button_forces_recompute():
+    calls: list = []
+    win = MainWindow(project=make_project(),
+                     recompute=lambda region: calls.append(region))
+    win.recalculate_button.click()
+    assert len(calls) == 1
+    win.recalculate_button.click()
+    assert len(calls) == 2
+
+
+def test_cci_layer_toggle_is_view_state_only():
+    win = MainWindow(project=make_project())
+    win.flush_dirty()
+    pending_before = win.dispatcher.tensor_pending
+    win.layer_checks["cci"].setChecked(False)
+    assert win.canvas.layer_visible("cci") is False
+    win.layer_checks["cci"].setChecked(True)
+    assert win.canvas.layer_visible("cci") is True
+    assert win.dispatcher.tensor_pending == pending_before

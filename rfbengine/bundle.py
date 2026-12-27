@@ -195,6 +195,8 @@ def _zone_to_dict(z: CeilingZone) -> dict[str, Any]:
         "id": z.id,
         "polygon_ft": [list(map(float, p)) for p in z.polygon_ft],
         "ceiling_height_ft": z.ceiling_height_ft,
+        # v1.5 additive field; old bundles simply lack the key (loads as "").
+        "name": z.name,
         "z_order": z.z_order,
     }
 
@@ -204,6 +206,7 @@ def _zone_from_dict(d: dict[str, Any]) -> CeilingZone:
         id=str(d["id"]),
         polygon_ft=[[float(x) for x in p] for p in d["polygon_ft"]],
         ceiling_height_ft=float(d["ceiling_height_ft"]),
+        name=str(d.get("name", "")),
         z_order=int(d.get("z_order", 0)),
     )
 

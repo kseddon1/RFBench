@@ -14,9 +14,20 @@ Contracts (docs/ARCHITECTURE.md "M5 application-shell contracts"):
 - M5 shell: ``&File`` menu (New Project / Open Bundle / Save Bundle /
   Save Bundle As / Import Floor-Plan Image / Export… / Exit), tool-palette
   toolbar (9 exclusive canvas tools + Fit + Unlock Floor), modeless
-  ExportDialog, OptimizationPanel docked in the RIGHT dock area. All file
-  pickers route through the monkeypatchable module-level helpers
-  ``_pick_open_bundle`` / ``_pick_save_bundle`` / ``_pick_image_file``.
+  ExportDialog. All file pickers route through the monkeypatchable module-level
+  helpers ``_pick_open_bundle`` / ``_pick_save_bundle`` / ``_pick_image_file``.
+
+v1.5 (goal RFBench_Canvas_Tools_GOAL.md):
+- ALL docks live in the LEFT dock area, tabified as one sidebar: Layers /
+  APs / VLM / Signal Strength (goal §6 moves the AP dock LEFT).
+- The tensor callback renders BOTH the signal heatmap and the CCI layer
+  (``rfbengine.propagation.compute_cci``) when dirty.
+- The Signal Strength tab holds the display-only signal-strength mask sliders
+  (``canvas.set_signal_mask`` — no RF recompute) and an explicit Re-calculate
+  button (marks tensor-dirty + flushes → forced recompute).
+- Placed-AP radio defaults come from ``config.yaml`` ``defaults.ap``
+  (``canvas.ap_defaults``); antenna default there is omni_dipole_2dbi.
+- Canvas AP selection highlights the matching row in the AP table.
 
 PyQt6 note (verified on 6.12.2): QUndoStack / QUndoCommand / QActionGroup
 live in PyQt6.QtGui, NOT PyQt6.QtWidgets.
@@ -48,6 +59,8 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QPushButton,
+    QSlider,
     QTableView,
     QToolBar,
     QVBoxLayout,
@@ -56,7 +69,7 @@ from PyQt6.QtWidgets import (
 
 from rfbengine.bundle import BundleError, load_bundle, save_bundle
 from rfbengine.floor import Calibration, FloorDesign, ProjectDesign, ViewState
-from rfbengine.propagation import compute_signal
+from rfbengine.propagation import compute_cci, compute_signal
 from rfbui.apmodel import APTableModel
 from rfbui.canvas import LAYERS, LAYER_LABELS, CanvasView, Tool
 from rfbui.dispatcher import DirtyDispatcher
@@ -165,6 +178,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.canvas)
         self.canvas.entities_changed.connect(self._sync_ap_rows)
         self.canvas.status_message.connect(self._set_status)
+        # v1.5: canvas AP selection highlights the matching table row.
+        self.canvas.selection_changed.connect(self._on_canvas_selection)
+        # v1.5: placed-AP radio defaults from config.yaml defaults.ap.
+        self.canvas.ap_defaults = self._load_ap_defaults()
         # Keep the tool-palette check state tracking canvas.tool even when
         # something calls canvas.set_tool directly (wrap, don't subclass).
         _base_set_tool = self.canvas.set_tool
@@ -214,7 +231,8 @@ class MainWindow(QMainWindow):
         layer_dock.setWidget(layer_widget)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, layer_dock)
 
-        # ---- AP dock (non-modal; QTableView + APTableModel) ----
+        # ---- AP dock (non-modal; QTableView + APTableModel). v1.5: LEFT
+        # dock area — tabified into the one left sidebar (goal §6). ----
         self.ap_model = APTableModel(self.undo_stack, self.dispatcher)
         self.ap_table = QTableView(self)
         self.ap_table.setObjectName("ap_table")
@@ -223,7 +241,7 @@ class MainWindow(QMainWindow):
         self.ap_dock = QDockWidget("APs", self)
         self.ap_dock.setObjectName("ap_dock")
         self.ap_dock.setWidget(self.ap_table)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ap_dock)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.ap_dock)
 
         # ---- M5: tool palette toolbar (9 exclusive canvas tools + Fit +
         # Unlock Floor) ----
@@ -232,8 +250,9 @@ class MainWindow(QMainWindow):
         # ---- M5: &File menu ----
         self._build_file_menu()
 
-        # ---- M5: VLM optimization panel docked RIGHT, stacked under the
-        # AP dock; floor switch keeps it in sync (its own revert/refresh path
+        # ---- v1.5: VLM optimization panel + Signal Strength tab, all in the
+        # LEFT sidebar, tabified as one group: Layers / APs / VLM / Signal.
+        # Floor switch keeps the VLM panel in sync (its own revert/refresh path
         # stays as built — no double refresh here). ----
         self.vlm_panel = OptimizationPanel(
             parent=self,
@@ -241,8 +260,12 @@ class MainWindow(QMainWindow):
             canvas=self.canvas,
             recompute=self._on_tensor_dirty,
         )
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.vlm_panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.vlm_panel)
+        self.signal_dock = self._build_signal_dock()
+        # Tab order: Layers, APs, VLM, Signal Strength.
+        self.tabifyDockWidget(layer_dock, self.ap_dock)
         self.tabifyDockWidget(self.ap_dock, self.vlm_panel)
+        self.tabifyDockWidget(self.vlm_panel, self.signal_dock)
 
         # ---- M5: modeless export dialog (not docked) ----
         self.export_dialog = ExportDialog(parent=self)
@@ -537,6 +560,108 @@ class MainWindow(QMainWindow):
             box.setChecked(True if floor is None else self.canvas.layer_visible(layer))
             box.blockSignals(False)
 
+    # ------------------------------------------------- v1.5 signal strength tab
+
+    def _build_signal_dock(self) -> QDockWidget:
+        """Signal-strength mask sliders + explicit Re-calculate (goal §5.4).
+
+        The sliders are DISPLAY-ONLY: they call ``canvas.set_signal_mask``,
+        which re-renders the last computed tensor and never touches the RF
+        dispatcher (goal §8: hiding cells triggers no recompute).
+        """
+        dock = QDockWidget("Signal Strength", self)
+        dock.setObjectName("signal_dock")
+        widget = QWidget(dock)
+        layout = QVBoxLayout(widget)
+
+        layout.addWidget(QLabel("Min dBm (hide weaker):"))
+        self.signal_min_slider = QSlider(Qt.Orientation.Horizontal, widget)
+        self.signal_min_slider.setObjectName("signal_min_slider")
+        self.signal_min_slider.setRange(-100, -30)
+        self.signal_min_slider.setValue(int(self.canvas.mask_min_dbm))
+        self.signal_min_label = QLabel(self._fmt_dbm(self.canvas.mask_min_dbm))
+        self.signal_min_label.setObjectName("signal_min_label")
+        layout.addWidget(self.signal_min_slider)
+        layout.addWidget(self.signal_min_label)
+
+        layout.addWidget(QLabel("Max dBm (hide stronger):"))
+        self.signal_max_slider = QSlider(Qt.Orientation.Horizontal, widget)
+        self.signal_max_slider.setObjectName("signal_max_slider")
+        self.signal_max_slider.setRange(-100, -30)
+        self.signal_max_slider.setValue(int(self.canvas.mask_max_dbm))
+        self.signal_max_label = QLabel(self._fmt_dbm(self.canvas.mask_max_dbm))
+        self.signal_max_label.setObjectName("signal_max_label")
+        layout.addWidget(self.signal_max_slider)
+        layout.addWidget(self.signal_max_label)
+
+        self.signal_min_slider.valueChanged.connect(self._on_signal_mask_changed)
+        self.signal_max_slider.valueChanged.connect(self._on_signal_mask_changed)
+
+        self.recalculate_button = QPushButton("Re-calculate", widget)
+        self.recalculate_button.setObjectName("recalculate_button")
+        self.recalculate_button.clicked.connect(self._on_recalculate)
+        layout.addWidget(self.recalculate_button)
+        layout.addStretch(1)
+
+        dock.setWidget(widget)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        return dock
+
+    @staticmethod
+    def _fmt_dbm(value: int) -> str:
+        return f"{value} dBm"
+
+    def _on_signal_mask_changed(self) -> None:
+        """Slider change -> display-only mask window (no RF recompute)."""
+        lo = int(self.signal_min_slider.value())
+        hi = int(self.signal_max_slider.value())
+        if lo > hi:
+            lo, hi = hi, lo
+        self.canvas.set_signal_mask(lo, hi)
+        self.signal_min_label.setText(self._fmt_dbm(self.canvas.mask_min_dbm))
+        self.signal_max_label.setText(self._fmt_dbm(self.canvas.mask_max_dbm))
+
+    def _on_recalculate(self) -> None:
+        """Explicit Re-calculate (v1.5): force a tensor recompute NOW.
+
+        Marks the dispatcher tensor-dirty and flushes immediately — unlike the
+        coalesced auto path, this always invokes the recompute hook once.
+        """
+        self.dispatcher.mark_tensor_dirty(region=None)
+        self.dispatcher.flush()
+        self._set_status("re-calculated")
+
+    def _load_ap_defaults(self) -> dict:
+        """config.yaml ``defaults.ap`` -> canvas.ap_defaults (v1.5).
+
+        Missing file/keys degrade to {} (canvas built-in v1.4 defaults apply).
+        """
+        try:
+            from rfbengine.vlm import load_config
+
+            cfg = load_config(DEFAULT_CONFIG_PATH)
+            ap = (cfg.get("defaults") or {}).get("ap") or {}
+            return dict(ap) if isinstance(ap, dict) else {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def _on_canvas_selection(self, sel) -> None:
+        """v1.5: canvas AP selection highlights the matching AP-table row."""
+        if sel is None or sel[0] != "ap":
+            return
+        model = self.ap_table.model()
+        if model is None:
+            return
+        # Column 0 is "id" (apmodel.COLUMNS[0]); match on the raw id text.
+        for row in range(model.rowCount()):
+            item = model.index(row, 0)
+            if str(item.data(Qt.ItemDataRole.DisplayRole) or "") == sel[1]:
+                self.ap_table.clearSelection()
+                self.ap_table.selectRow(row)
+                # PyQt6 QTableView.scrollTo requires a QModelIndex, not int.
+                self.ap_table.scrollTo(item)
+                break
+
     # ------------------------------------------------------------------ dirty
 
     def flush_dirty(self) -> None:
@@ -555,18 +680,20 @@ class MainWindow(QMainWindow):
         self._set_status("phy dirty: estimates refreshed on next edit")
 
     def _default_recompute(self, region: Any) -> None:
-        """Default tensor hook: full signal compute + heatmap render.
+        """Default tensor hook: full signal + CCI compute, render both layers.
 
         ``region`` is accepted for contract completeness; the M1 propagation
         model is ray-crossing based, so a partial-grid recompute would drop
         cells — full recompute is the only always-correct choice (see
-        rfbui/canvas.py module docstring).
+        rfbui/canvas.py module docstring). v1.5 additionally renders the
+        co-channel interference view (``compute_cci``) alongside the heatmap.
         """
         floor = self.canvas.floor
         if floor is None:
             return
         tensor = compute_signal(floor)
         self.canvas.render_heatmap(tensor)
+        self.canvas.render_cci(compute_cci(floor, min_rssi_dbm=self.canvas.min_rssi_dbm))
 
     # ------------------------------------------------------------------ sync
 

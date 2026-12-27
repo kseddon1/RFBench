@@ -69,6 +69,16 @@ path (:func:`compute_signal_dirty`) recomputes a rectangular grid-index region
 for ALL radio slices and returns a NEW array (input untouched); values inside
 the region are bitwise-identical to the corresponding cells of a full
 recompute because the per-cell math is region-independent.
+
+Co-channel interference view (v1.5)
+-----------------------------------
+:func:`compute_cci` is a separate, additive view (the frozen
+:func:`compute_signal` path is untouched): per cell, every unordered pair of
+enabled APs whose predicted RSSI is >= ``min_rssi_dbm`` contributes the
+spectral overlap fraction of their (band, channel, width) from the channel
+catalog. Same channel + width -> 1.0; partial overlap -> fractional; disjoint
+-> 0. Accumulation order is fixed (pair order i<j over ``floor.aps``), so
+output is deterministic and golden-frozen like the signal path.
 """
 
 from __future__ import annotations
@@ -88,6 +98,8 @@ from rfbengine.channels import ChannelCatalog, default_channels_path
 __all__ = [
     "compute_signal",
     "compute_signal_dirty",
+    "compute_cci",
+    "CCI_DEFAULT_MIN_RSSI_DBM",
     "grid_dims",
     "floor_loss_segments",
     "default_materials_path",
@@ -512,3 +524,54 @@ def compute_signal_dirty(
         block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell)
         out[y0:y1, x0:x1, k] = block
     return out
+
+
+#: Default per-cell RSSI floor (dBm) for :func:`compute_cci` contention.
+#: MainWindow passes ``canvas.min_rssi_dbm``; the constant keeps the engine
+#: Qt-free and deterministic without config I/O.
+CCI_DEFAULT_MIN_RSSI_DBM: float = -67.0
+
+
+def compute_cci(floor: FloorDesign, grid_ft_per_cell: float = 1.0,
+                min_rssi_dbm: float = CCI_DEFAULT_MIN_RSSI_DBM) -> np.ndarray:
+    """Per-cell co-channel interference (CCI) score — float32 ``(grid_y, grid_x)``.
+
+    Model (v1.5; deterministic and golden-frozen by test, like the signal path):
+
+    - Per-cell predicted RSSI per ENABLED AP comes from :func:`compute_signal`
+      (the same frozen ray-crossing model, same float32 values — CCI never
+      invents its own physics).
+    - An enabled AP "covers" a cell when its predicted RSSI >= *min_rssi_dbm*.
+    - For every unordered pair of enabled APs (i < j, in ``floor.aps`` order),
+      the spectral overlap fraction is
+      ``ChannelCatalog.overlap_fraction((band_i, ch_i), width_i,
+      (band_j, ch_j), width_j)`` — same channel + width -> 1.0, partial ->
+      fractional, disjoint -> 0.0.
+    - Cell score = sum of ``f_ij`` over pairs where BOTH APs cover that cell.
+      Accumulated in float64 in fixed pair order, cast to float32 once.
+    - Fewer than two enabled APs -> all zeros. Disabled APs never contribute.
+
+    Raises the same ``ValueError`` as :func:`compute_signal` for unknown
+    materials/antennas/channels (validation is shared, not duplicated).
+    """
+    grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
+    out = np.zeros((grid_y, grid_x), dtype=np.float32)
+    enabled = [ap for ap in floor.aps if ap.enabled]
+    if len(enabled) < 2:
+        return out
+    rssi = compute_signal(floor, grid_ft_per_cell)  # (gy, gx, n) float32
+    catalog = ChannelCatalog.load(default_channels_path())
+    acc = np.zeros((grid_y, grid_x), dtype=np.float64)
+    n = len(enabled)
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = enabled[i], enabled[j]
+            frac = catalog.overlap_fraction(
+                (str(a.band), a.channel), a.width_mhz,
+                (str(b.band), b.channel), b.width_mhz,
+            )
+            if frac <= 0.0:
+                continue
+            both = (rssi[:, :, i] >= min_rssi_dbm) & (rssi[:, :, j] >= min_rssi_dbm)
+            acc += frac * both
+    return acc.astype(np.float32)
