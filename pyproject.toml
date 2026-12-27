@@ -9,22 +9,32 @@ description = "RFBench — wireless design workbench: indoor predictive RF surve
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+# Core = headless engine deps only (spec §17): the engine installs and its
+# tests run with NO Qt on the system. GUI/export stack is opt-in extras.
 dependencies = [
     "numpy>=1.26",
     "PyYAML>=6.0",
 ]
 
 [project.optional-dependencies]
-gui = ["PyQt6>=6.6"]
-export = ["weasyprint>=61"]
+# GUI extra (spec §17): PyQt6 is optional so headless CI machines without
+# WSLg can install/test the engine alone.
+gui = ["PyQt6>=6.5"]
+# PDF export extra: WeasyPrint HTML→PDF, headless-safe (no X display needed).
+export = ["weasyprint>=60"]
 dev = ["pytest>=8"]
+# Convenience: everything a full interactive workstation needs.
+all = ["PyQt6>=6.5", "weasyprint>=60", "pytest>=8"]
 
+# Console entry point: kept, but it only activates when the gui extra is
+# installed (rfbui imports PyQt6). It does NOT complicate the test workflow —
+# tests run from the repo root against the source tree, never an installed
+# console script. Documented in README "Packaging".
 [project.scripts]
-# wired up at M4 when rfbui/main.py exists
-# rfbench = "rfbui.main:main"
+rfbench = "rfbui.main:main"
 
 [tool.setuptools]
-packages = ["rfbengine"]
+packages = ["rfbengine", "rfbui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
