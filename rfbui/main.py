@@ -1,6 +1,6 @@
-"""RFBench M2 — MainWindow: single QUndoStack, canvas + AP dock wiring.
+"""RFBench M5 — MainWindow: the application shell.
 
-Contracts (docs/ARCHITECTURE.md "M2 UI contracts"):
+Contracts (docs/ARCHITECTURE.md "M5 application-shell contracts"):
 - MainWindow owns the ONE QUndoStack (Ctrl+Z / Ctrl+Y) shared by the canvas
   entity commands and the AP table model's bulk-edit commands.
 - The AP dock is a non-modal QDockWidget holding a QTableView backed by
@@ -11,24 +11,40 @@ Contracts (docs/ARCHITECTURE.md "M2 UI contracts"):
   recompute + view refresh. The recompute step is injectable
   (``MainWindow(recompute=...)``); the default computes the full signal tensor
   via :func:`rfbengine.propagation.compute_signal` and renders the heatmap.
+- M5 shell: ``&File`` menu (New Project / Open Bundle / Save Bundle /
+  Save Bundle As / Import Floor-Plan Image / Export… / Exit), tool-palette
+  toolbar (9 exclusive canvas tools + Fit + Unlock Floor), modeless
+  ExportDialog, OptimizationPanel docked in the RIGHT dock area. All file
+  pickers route through the monkeypatchable module-level helpers
+  ``_pick_open_bundle`` / ``_pick_save_bundle`` / ``_pick_image_file``.
 
-PyQt6 note (verified on 6.12.2): QUndoStack / QUndoCommand live in
-PyQt6.QtGui, NOT PyQt6.QtWidgets.
+PyQt6 note (verified on 6.12.2): QUndoStack / QUndoCommand / QActionGroup
+live in PyQt6.QtGui, NOT PyQt6.QtWidgets.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sys
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 import numpy as np
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QKeySequence, QUndoStack
+from PyQt6.QtGui import (
+    QAction,
+    QActionGroup,
+    QImage,
+    QKeySequence,
+    QUndoStack,
+)
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDockWidget,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -38,20 +54,77 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from rfbengine.floor import FloorDesign, ProjectDesign
+from rfbengine.bundle import BundleError, load_bundle, save_bundle
+from rfbengine.floor import Calibration, FloorDesign, ProjectDesign, ViewState
 from rfbengine.propagation import compute_signal
 from rfbui.apmodel import APTableModel
-from rfbui.canvas import LAYERS, LAYER_LABELS, CanvasView
+from rfbui.canvas import LAYERS, LAYER_LABELS, CanvasView, Tool
 from rfbui.dispatcher import DirtyDispatcher
+from rfbui.export_dialog import ExportDialog
+from rfbui.vlm_panel import OptimizationPanel
 
-__all__ = ["MainWindow", "main"]
+__all__ = [
+    "MainWindow",
+    "main",
+    "_pick_open_bundle",
+    "_pick_save_bundle",
+    "_pick_image_file",
+]
 
 #: Scope choices for the AP dock (spec §8: Current Floor / All Floors).
 SCOPES: tuple[str, ...] = ("Current Floor", "All Floors")
 
+#: Repo root (rfbui/main.py -> parent -> parent); config.yaml lives there.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_CONFIG_PATH = os.path.join(_REPO_ROOT, "config.yaml")
+
+#: Human-friendly labels for the nine canvas tools (objectNames are pinned:
+#: ``tool_<Tool value>``; texts are not part of the contract).
+TOOL_LABELS: dict[str, str] = {
+    "pan": "Pan",
+    "calibrate": "Calibrate",
+    "wall": "Wall",
+    "obstacle": "Obstacle",
+    "zone": "Zone",
+    "ap_place": "AP Place",
+    "measure": "Measure",
+    "select": "Select",
+    "erase": "Erase",
+}
+
+
+# ------------------------------------------------------------- file pickers
+# Module-level helpers: tests monkeypatch these instead of fighting
+# QFileDialog. Each returns "" when the user cancels.
+
+
+def _pick_open_bundle(parent=None) -> str:
+    """QFileDialog open filter pinned by the M5 contract."""
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "Open Bundle", "", "Wireless survey (*.wsurvey)"
+    )
+    return path or ""
+
+
+def _pick_save_bundle(parent=None, suggested: str = "survey.wsurvey") -> str:
+    path, _ = QFileDialog.getSaveFileName(
+        parent, "Save Bundle", suggested, "Wireless survey (*.wsurvey)"
+    )
+    return path or ""
+
+
+def _pick_image_file(parent=None) -> str:
+    path, _ = QFileDialog.getOpenFileName(
+        parent,
+        "Import Floor-Plan Image",
+        "",
+        "Floor plans (*.png *.jpg *.jpeg *.bmp)",
+    )
+    return path or ""
+
 
 class MainWindow(QMainWindow):
-    """Top-level application window (goal spec §7/§8).
+    """Top-level application window (goal spec §7/§8, M5 shell).
 
     Parameters
     ----------
@@ -75,6 +148,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.setWindowTitle("RFBench — wireless design workbench")
         self._project: Optional[ProjectDesign] = None
+        self._bundle_path: Optional[str] = None
         self._recompute_hook = recompute
 
         # ---- the single undo stack (canvas + AP model share it) ----
@@ -91,6 +165,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.canvas)
         self.canvas.entities_changed.connect(self._sync_ap_rows)
         self.canvas.status_message.connect(self._set_status)
+        # Keep the tool-palette check state tracking canvas.tool even when
+        # something calls canvas.set_tool directly (wrap, don't subclass).
+        _base_set_tool = self.canvas.set_tool
+
+        def _set_tool_synced(tool) -> None:
+            _base_set_tool(tool)
+            self._sync_tool_actions()
+
+        self.canvas.set_tool = _set_tool_synced
 
         # ---- toolbar: floor switcher, scope, undo/redo ----
         toolbar = self.addToolBar("Main")
@@ -137,15 +220,258 @@ class MainWindow(QMainWindow):
         self.ap_table.setObjectName("ap_table")
         self.ap_table.setModel(self.ap_model)
         self.ap_table.resizeColumnsToContents()
-        ap_dock = QDockWidget("APs", self)
-        ap_dock.setObjectName("ap_dock")
-        ap_dock.setWidget(self.ap_table)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, ap_dock)
+        self.ap_dock = QDockWidget("APs", self)
+        self.ap_dock.setObjectName("ap_dock")
+        self.ap_dock.setWidget(self.ap_table)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.ap_dock)
 
+        # ---- M5: tool palette toolbar (9 exclusive canvas tools + Fit +
+        # Unlock Floor) ----
+        self._build_tool_palette()
+
+        # ---- M5: &File menu ----
+        self._build_file_menu()
+
+        # ---- M5: VLM optimization panel docked RIGHT, stacked under the
+        # AP dock; floor switch keeps it in sync (its own revert/refresh path
+        # stays as built — no double refresh here). ----
+        self.vlm_panel = OptimizationPanel(
+            parent=self,
+            config_path=DEFAULT_CONFIG_PATH,
+            canvas=self.canvas,
+            recompute=self._on_tensor_dirty,
+        )
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.vlm_panel)
+        self.tabifyDockWidget(self.ap_dock, self.vlm_panel)
+
+        # ---- M5: modeless export dialog (not docked) ----
+        self.export_dialog = ExportDialog(parent=self)
+        self.export_dialog.setModal(False)
+        self.export_dialog.hide()
+        # run_export() is connected first (inside ExportDialog.__init__), so
+        # this slot runs AFTER it and can mirror the outcome to the status bar.
+        self.export_dialog.export_button.clicked.connect(
+            self._mirror_export_status
+        )
+
+        self._sync_unlock_action()
         self.statusBar().showMessage("ready")
 
         if project is not None:
             self.set_project(project)
+
+    # ------------------------------------------------------------------ file menu
+
+    def _build_file_menu(self) -> None:
+        menu = self.menuBar().addMenu("&File")
+        menu.setObjectName("file_menu")
+        self.file_menu = menu
+        self.new_project_action = menu.addAction("&New Project")
+        self.open_bundle_action = menu.addAction("&Open Bundle…")
+        self.save_bundle_action = menu.addAction("&Save Bundle")
+        self.save_bundle_as_action = menu.addAction("&Save Bundle As…")
+        self.import_image_action = menu.addAction("&Import Floor-Plan Image…")
+        self.export_action = menu.addAction("&Export…")
+        self.quit_action = menu.addAction("E&xit")
+        self.new_project_action.setObjectName("new_project_action")
+        self.open_bundle_action.setObjectName("open_bundle_action")
+        self.save_bundle_action.setObjectName("save_bundle_action")
+        self.save_bundle_as_action.setObjectName("save_bundle_as_action")
+        self.import_image_action.setObjectName("import_image_action")
+        self.export_action.setObjectName("export_action")
+        self.quit_action.setObjectName("quit_action")
+
+        self.new_project_action.triggered.connect(self._new_project)
+        self.open_bundle_action.triggered.connect(self._open_bundle)
+        self.save_bundle_action.triggered.connect(self._save_bundle)
+        self.save_bundle_as_action.triggered.connect(self._save_bundle_as)
+        self.import_image_action.triggered.connect(self._import_image)
+        self.export_action.triggered.connect(self._open_export_dialog)
+        self.quit_action.triggered.connect(self.close)
+
+    def _new_project(self) -> None:
+        """Empty ProjectDesign via floor.py's real dataclass API (1 floor)."""
+        self._bundle_path = None
+        self.set_project(self._blank_project())
+        self._set_status("new project: 1 floor")
+
+    @staticmethod
+    def _blank_project(
+        site_name: str = "Untitled Site",
+        floor_id: str = "floor_1",
+        floor_name: str = "Floor 1",
+        image_sha256: str = "",
+        width_px: int = 1,
+        height_px: int = 1,
+    ) -> ProjectDesign:
+        floor = FloorDesign(
+            floor_id=floor_id,
+            name=floor_name,
+            calibration=Calibration(
+                width_px=width_px,
+                height_px=height_px,
+                feet_per_pixel=1.0,
+                image_sha256=image_sha256,
+            ),
+            view_state=ViewState(),
+            default_ceiling_height_ft=10.0,
+        )
+        return ProjectDesign(
+            schema_version="1.3",
+            site_name=site_name,
+            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            floors=[floor],
+        )
+
+    def _open_bundle(self) -> None:
+        path = _pick_open_bundle(self)
+        if not path:
+            self._set_status("open bundle cancelled")
+            return
+        try:
+            project = load_bundle(path)
+        except BundleError as exc:
+            self._set_status(f"open bundle failed: {exc}")
+            return
+        self._bundle_path = path
+        self.set_project(project)
+        self._set_status(f"opened bundle: {path}")
+
+    def _save_bundle(self) -> None:
+        """Save to the current bundle path if known, else prompt Save As."""
+        if self.project is None:
+            self._set_status("nothing to save: no project loaded")
+            return
+        path = self._bundle_path
+        if not path:
+            path = _pick_save_bundle(self, self._suggested_bundle_name())
+            if not path:
+                self._set_status("save bundle cancelled")
+                return
+        self._write_bundle(path)
+
+    def _save_bundle_as(self) -> None:
+        """Always prompts for the destination path."""
+        if self.project is None:
+            self._set_status("nothing to save: no project loaded")
+            return
+        path = _pick_save_bundle(self, self._suggested_bundle_name())
+        if not path:
+            self._set_status("save bundle cancelled")
+            return
+        self._write_bundle(path)
+
+    def _write_bundle(self, path: str) -> None:
+        try:
+            save_bundle(self.project, path)
+        except (BundleError, OSError) as exc:
+            self._set_status(f"save bundle failed: {exc}")
+            return
+        self._bundle_path = path
+        self._set_status(f"saved bundle: {path}")
+
+    def _suggested_bundle_name(self) -> str:
+        site = (self.project.site_name if self.project else "") or "survey"
+        return f"{site}.wsurvey"
+
+    def _import_image(self) -> None:
+        """Floor-plan image import: display ONLY, never dirty (spec §7/§9)."""
+        path = _pick_image_file(self)
+        if not path:
+            self._set_status("image import cancelled")
+            return
+        image = QImage(path)
+        if image.isNull():
+            self._set_status(f"image import failed: cannot read {path}")
+            return
+        if self.project is None or self.current_floor is None:
+            stem = os.path.splitext(os.path.basename(path))[0] or "floor_1"
+            with open(path, "rb") as fh:
+                digest = hashlib.sha256(fh.read()).hexdigest()
+            self._bundle_path = None
+            self.set_project(
+                self._blank_project(
+                    site_name=stem,
+                    floor_id=stem,
+                    floor_name=stem,
+                    image_sha256=digest,
+                    width_px=max(image.width(), 1),
+                    height_px=max(image.height(), 1),
+                )
+            )
+        self.canvas.set_floor_image(image)
+        self._set_status(f"floor-plan image: {path}")
+
+    def _open_export_dialog(self) -> None:
+        """Modeless export dialog; project refreshed on EVERY open."""
+        dlg = self.export_dialog
+        dlg.set_project(self.project)
+        dlg.setModal(False)
+        dlg.show()
+        dlg.raise_()
+
+    def _mirror_export_status(self) -> None:
+        """ExportDialog.run_export() already ran (connection order); mirror
+        its outcome to the main status bar."""
+        message = self.export_dialog.status_label.text()
+        if message:
+            self._set_status(message)
+
+    # ------------------------------------------------------------------ tools
+
+    def _build_tool_palette(self) -> None:
+        palette = self.addToolBar("Tools")
+        palette.setObjectName("tool_palette")
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        self.tool_actions: dict[str, QAction] = {}
+        for tool in Tool:  # enum definition order = contract order
+            value = str(tool.value)
+            action = QAction(TOOL_LABELS.get(value, value), self)
+            action.setCheckable(True)
+            action.setObjectName(f"tool_{value}")
+            action.setData(value)
+            group.addAction(action)
+            action.triggered.connect(
+                lambda _checked=False, v=value: self._set_tool(v)
+            )
+            palette.addAction(action)
+            self.tool_actions[value] = action
+        if Tool.PAN.value in self.tool_actions:
+            self.tool_actions[str(Tool.PAN.value)].setChecked(True)
+
+        self.fit_action = QAction("Fit", self)
+        self.fit_action.setObjectName("fit_action")
+        self.fit_action.setCheckable(False)
+        self.fit_action.triggered.connect(self.canvas.fit_to_floor)
+        palette.addAction(self.fit_action)
+
+        self.unlock_action = QAction("Unlock Floor", self)
+        self.unlock_action.setObjectName("unlock_floor_action")
+        self.unlock_action.setCheckable(True)
+        self.unlock_action.setChecked(False)
+        self.unlock_action.triggered.connect(self._on_unlock_toggled)
+        palette.addAction(self.unlock_action)
+
+    def _set_tool(self, value: str) -> None:
+        self.canvas.set_tool(value)
+
+    def _sync_tool_actions(self) -> None:
+        """Mirror canvas.tool into the exclusive group's check state."""
+        current = str(self.canvas.tool.value) if self.canvas.tool else None
+        for value, action in self.tool_actions.items():
+            action.setChecked(value == current)
+
+    def _on_unlock_toggled(self, _checked: bool = False) -> None:
+        if self.canvas.floor_locked:
+            self.canvas.unlock_floor()
+        self._sync_unlock_action()
+
+    def _sync_unlock_action(self) -> None:
+        """Best-effort sync of the Unlock Floor action with the floor lock."""
+        self.unlock_action.blockSignals(True)
+        self.unlock_action.setChecked(self.canvas.floor_locked)
+        self.unlock_action.blockSignals(False)
 
     # ------------------------------------------------------------------ project
 
@@ -165,10 +491,16 @@ class MainWindow(QMainWindow):
             self.canvas.set_floor(None)
             self.ap_model.set_floor(None)
         self._sync_layer_checks()
+        self._sync_unlock_action()
 
     @property
     def project(self) -> Optional[ProjectDesign]:
         return self._project
+
+    @property
+    def bundle_path(self) -> Optional[str]:
+        """Path of the bundle this project was opened from / saved to."""
+        return self._bundle_path
 
     @property
     def current_floor(self) -> Optional[FloorDesign]:
@@ -187,7 +519,10 @@ class MainWindow(QMainWindow):
         floor = self.current_floor if index >= 0 else None
         self.canvas.set_floor(floor)
         self.ap_model.set_floor(floor)
+        if hasattr(self, "vlm_panel"):
+            self.vlm_panel.set_floor(floor)
         self._sync_layer_checks()
+        self._sync_unlock_action()
         self._set_status(
             f"floor: {floor.name if floor else '(none)'}"
         )

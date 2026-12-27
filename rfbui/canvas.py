@@ -597,7 +597,7 @@ class CanvasView(QGraphicsView):
         for item in self._layer_items["floor_image"]:
             if isinstance(item, QGraphicsPixmapItem) and self._floor is not None:
                 fpp = self._floor.calibration.feet_per_pixel
-                item.setScale(fpp, fpp)
+                item.setScale(fpp)  # PyQt6 6.12.2: QGraphicsItem.setScale is uniform-only (single arg)
 
     def set_floor_image(self, image: Optional[QImage]) -> None:
         """Attach/detach the base floor-plan image (layer: floor_image)."""

@@ -139,13 +139,22 @@ class OptimizationPanel(QDockWidget):
         self._last_loop: Any = None
         self._floor: Any = None
 
+        # ---- content widget ----
+        # QDockWidget already owns an internal layout; parenting controls to
+        # the dock itself leaves them unmanaged (Qt refuses the second layout:
+        # 'QLayout: Attempting to add QLayout ... already has a layout').
+        # Standard pattern: controls live in a content widget, docked via
+        # setWidget (fixed 2026-12-26, M5 interactive smoke).
+        content = QWidget()
+        content.setObjectName("vlm_content")
+
         # ---- controls ----
-        self.run_button = QPushButton("Run", self)
+        self.run_button = QPushButton("Run", content)
         self.run_button.setObjectName("vlm_run_button")
-        self.stop_button = QPushButton("Stop", self)
+        self.stop_button = QPushButton("Stop", content)
         self.stop_button.setObjectName("vlm_stop_button")
         self.stop_button.setEnabled(False)
-        self.revert_button = QPushButton("Revert to best_state", self)
+        self.revert_button = QPushButton("Revert to best_state", content)
         self.revert_button.setObjectName("vlm_revert_button")
         self.revert_button.setEnabled(False)
 
@@ -155,7 +164,7 @@ class OptimizationPanel(QDockWidget):
         buttons.addWidget(self.revert_button)
 
         # ---- iteration table ----
-        self.iteration_table = QTableWidget(0, len(ITERATION_COLUMNS), self)
+        self.iteration_table = QTableWidget(0, len(ITERATION_COLUMNS), content)
         self.iteration_table.setObjectName("vlm_iteration_table")
         self.iteration_table.setHorizontalHeaderLabels(list(ITERATION_COLUMNS))
         self.iteration_table.horizontalHeader().setSectionResizeMode(
@@ -166,19 +175,20 @@ class OptimizationPanel(QDockWidget):
         )
 
         # ---- config label (active model path) ----
-        self.config_label = QLabel(self)
+        self.config_label = QLabel(content)
         self.config_label.setObjectName("vlm_config_label")
         self.config_label.setWordWrap(True)
 
-        self.status_label = QLabel(self)
+        self.status_label = QLabel(content)
         self.status_label.setObjectName("vlm_status_label")
         self.status_label.setWordWrap(True)
 
-        layout = QVBoxLayout(self)
+        layout = QVBoxLayout(content)
         layout.addLayout(buttons)
         layout.addWidget(self.iteration_table, stretch=1)
         layout.addWidget(self.config_label)
         layout.addWidget(self.status_label)
+        self.setWidget(content)
 
         self.run_button.clicked.connect(self.run)
         self.stop_button.clicked.connect(self.stop)
