@@ -359,3 +359,21 @@ Never force `offscreen` when running interactively — windows won't appear. Nev
 ### Packaging note
 
 `pyproject.toml` should mark PyQt6 as an optional GUI extra so the headless engine can be installed/tested without Qt on CI machines that lack WSLg.
+
+---
+
+## Acceptance status — goal v1.4 COMPLETE (2026-12-26)
+
+All spec acceptance criteria verified by the orchestrator. Repo `/home/kseddon/Projects/RFBench`, branch `master`, tree clean at final commit `15652e9`. Test ladder: 131 (M1 w1) → 206 (M1) → 294 (M2) → 405 (M3) → 437 (M4) → 447 (M5 shell, user-approved addition beyond spec).
+
+| Milestone | Scope | Tests | Commit |
+|---|---|---|---|
+| M1 | Engine: geometry/floor/channels/propagation/metrics/scoring/bundle | 206 | 0371840 → 80ef567 |
+| M2 | Canvas/tools/layers/AP table/dirty dispatcher/undo-redo | +88 (294) | 7c2df40 |
+| M3 | VLM loop: proposers/optimizer/render/panel; live Ollama dual-path smoke | +111 (405) | b69ba47 |
+| M4 | Export (HTML/PDF/CSV) + packaging (extras, rfbench script) | +32 (437) | f213094 |
+| M5 | Application shell: File menu, tool palette, modeless export, VLM dock | +10 (447) | 15652e9 |
+
+Verified facts: engine Qt-free (0 grep hits); UI tests offscreen and module-Qt-free; golden tensor sha256 `ab6ebf27…`; perf envelope met (dirty-quarter median 41.3 ms ≤ 100 ms; full-floor 300×300 ft median 184.3 ms ≤ 1.0 s, 30 radios, 1 ft/cell); tx_power_w = `10**((dbm-30)/10)`; channel catalog verified against vendor docs (12 provenance URLs); live Ollama dual-path passed (qwen4 multimodal PNG path, gemma4:26b text-only, validator pre-scoring rejection, score-gate convergence + bitwise revert); WeasyPrint 70 headless PDF; WSLg xcb interactive path proven; editable install + `rfbench` console script verified. Two UI defects found in M5 verification and fixed: canvas.py two-arg `QGraphicsItem.setScale` (PyQt6 binding is single-arg) and vlm_panel.py layout set directly on the QDockWidget (Qt refuses; controls unmanaged).
+
+Non-goals per §2/§16 intentionally excluded: floor-to-floor RF bleed, 3D ray-tracing / per-client 802.11k/v/r steering, regulatory compliance engine, global floor-plan database, real AP discovery / passive survey hardware integration, outdoor/macro path-loss modeling.
