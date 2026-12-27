@@ -1,0 +1,15 @@
+# RFBench M3 configuration — schema pinned in docs/ARCHITECTURE.md ("M3 VLM-loop contracts").
+# Engine reads this via rfbengine.vlm.load_config(); no credentials belong here.
+vlm:
+  endpoint: "http://localhost:11434"
+  multimodal_model: "qwen4:35b-a3b-q4_K_M"
+  text_model: "gemma4:26b"
+  timeout_s: 120
+grid:
+  feet_per_cell: 1.0
+metrics:
+  min_rssi_dbm: -67.0
+optimizer:
+  min_delta_pct: 0.5
+  max_iterations: 20
+  convergence_delta_pct: 0.1

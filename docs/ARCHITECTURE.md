@@ -184,30 +184,18 @@ def save_bundle(design: ProjectDesign, path: str) -> None:
 class CalibrationMismatch(Exception): ...
 ```
 
-## vlm.py / optimizer.py (M3) — interfaces pinned now
+## vlm.py / optimizer.py (M3) — SUPERSEDED
 
-```python
-class VLMProposal: ap_moves, channel_changes, power_deltas  (strict schema)
-class VLMProposer(ABC):
-    @abstractmethod
-    def propose(self, render_png: bytes, metrics: MetricsPacket,
-                constraints: VLMConstraints) -> VLMProposal: ...
-class OllamaVLMProposer(VLMProposer): ...      # multimodal PNG+text
-class TextOnlyVLMProposer(VLMProposer): ...    # JSON metrics fallback
-class VLMFitLoop:
-    def run(self, floor, max_iterations: int = 20) -> OptimizationResult
-```
-
-## config.yaml (M3) — keys pinned now
-
-```yaml
-vlm: {model: qwen4, text_model: "gemma4:26b", ollama_url: "http://localhost:11434"}
-grid: {feet_per_cell: 1.0}
-metrics: {min_rssi_dbm: -67.0}
-optimizer: {min_delta_pct: 0.5, max_iterations: 20, convergence_pct: 0.1,
-            max_ap_moves: 3, max_channel_changes: 1, max_power_changes: 2}
-scoring: {coverage_weight: 1.0, cci_penalty: 0.5, roaming_bonus: 0.3, ap_penalty: 0.05}
-```
+The early scaffold snippet that lived here (OllamaVLMProposer /
+TextOnlyVLMProposer / vlm.model / ollama_url / optimizer.convergence_pct) is
+obsolete. The canonical M3 contracts are the pinned section "M3 VLM-loop
+contracts — pinned 2026-12-26" below: OllamaProposer / TextOnlyProposer,
+VLMProposal(ap_moves, rotation_changes, channel_reassignments, power_changes),
+config keys vlm.{endpoint,multimodal_model,text_model,timeout_s} and
+optimizer.{min_delta_pct,max_iterations,convergence_delta_pct}. G's
+rfbengine/vlm.py additionally exports VLM-suffixed aliases
+(OllamaVLMProposer = OllamaProposer, TextOnlyVLMProposer = TextOnlyProposer)
+so either spelling imports; the canonical names are authoritative.
 
 ## Test strategy (spec §13) → files
 
@@ -383,3 +371,66 @@ iteration) → best_state = highest score. Stop: max_iterations or convergence
 - Tests: no real LLM calls in CI (fake proposer / monkeypatched transport);
   live Ollama smoke is orchestrator-only after the milestone. UI test files must
   stay module-Qt-free (collection-time poisoning rule). Engine stays Qt-free.
+
+## M4 export + packaging contracts — pinned 2026-12-26
+
+Spec §11 (handoff exports), §12 (layout: rfbengine/export.py, rfbui/export_dialog.py),
+§13 (export tests), §17 (packaging note: PyQt6 optional GUI extra).
+WeasyPrint 70.0 IS installed in the venv and PDF generation verified headless
+(8,919-byte %PDF, 2026-12-26); all pango/gdk-pixbuf system deps present.
+
+### rfbengine/export.py (Agent J owns) — headless, Qt-free
+```python
+class ExportError(Exception): ...
+
+def tx_power_w(tx_power_dbm: float) -> float   # 10 ** ((dbm - 30) / 10)
+def ap_schedule_rows(project) -> list[dict]
+    # one row per AP per floor: floor_id, ap_id, name, enabled, x_ft, y_ft,
+    # band, channel, width_mhz, tx_power_dbm, tx_power_w, spatial_streams,
+    # guard_interval_us, mounting_height_ft (EFFECTIVE, zone-aware via
+    # floor.effective_mounting_height), est_phy_mbps, channel_source
+def write_ap_schedule_csv(project, path) -> None    # ap_schedule_all_floors.csv
+def write_floor_ap_csv(project, floor_id, path) -> None
+def build_html_report(project, *, render_fn=None, vlm_notes=None,
+                        min_rssi_dbm=-67.0) -> str
+def write_html_report(project, path, **kw) -> None
+def pdf_available() -> bool                          # weasyprint importable
+def write_pdf(html: str, path) -> None                # raises ExportError w/ install hint if absent
+```
+- HTML report (spec §11): site roll-up (site_name, schema_version, created_at,
+  floor count, default ceiling height); per-floor: calibration provenance
+  (image_sha256, feet_per_pixel, px dims), embedded PNG snapshot(s) as base64
+  data URIs when render_fn(floor) returns bytes (None ⇒ graceful text-only
+  section, never an error), AP schedule table, metrics summary (coverage/CCI/
+  roaming via metrics_packet at min_rssi_dbm), optional VLM notes section.
+- render_fn: Callable[[FloorDesign], bytes | None] — injectable, same pattern as
+  VLMFitLoop; export.py NEVER imports Qt or rfbui.
+- PDF: WeasyPrint HTML→PDF, headless-safe. pdf_available() False ⇒ write_pdf
+  raises ExportError with the pip line. No reportlab fallback in v1.4 (document).
+- validation_deltas.csv: optional; J documents the trigger choice (e.g. only
+  when validation pins/measured samples exist in the project).
+- tests/test_export.py (J): HTML contains site name + provenance hex + data-URI
+  PNG when render_fn supplied; CSV columns include BOTH tx_power_dbm and
+  tx_power_w with exact values; per-floor CSV; PDF written headless (no display,
+  QT_QPA_PLATFORM unset); exports never mutate the ProjectDesign; engine Qt-free.
+
+### rfbui/export_dialog.py (Agent K owns) + packaging
+- ExportDialog(QDialog): format selection (HTML/PDF/CSV), scope (current floor /
+  all floors), output directory; wires render_fn via rfbui.render + a hidden
+  CanvasView per floor (offscreen-safe); status label; K documents blocking vs
+  deferred choice.
+- K also owns pyproject.toml + README.md: PyQt6 as optional GUI extra per spec
+  §17 (headless engine installable/testable without Qt), weasyprint as optional
+  export extra, console entry point if sensible; README: install (headless vs
+  GUI), config.yaml keys, quickstart, test commands.
+- tests/test_ui_export.py (K): offscreen, module-Qt-free rule.
+
+### M4 ownership (disjoint)
+- J: rfbengine/export.py, tests/test_export.py
+- K: rfbui/export_dialog.py, tests/test_ui_export.py, README.md, pyproject.toml
+- Read-only for both: everything else (incl. config.yaml — FROZEN after M3,
+  rfbengine/{floor,geometry,channels,propagation,metrics,scoring,bundle,vlm,
+  optimizer}.py, rfbui/**, data/**, all tests, PROJECT_PLAN.md, docs/**).
+- Hard rules as M3: no git, no network in tests, no pip installs (orchestrator
+  pre-installed weasyprint), engine Qt-free, UI test files module-Qt-free,
+  paste real pytest output. Baseline: 405 tests green.
