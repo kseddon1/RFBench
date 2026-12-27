@@ -434,3 +434,76 @@ def write_pdf(html: str, path) -> None                # raises ExportError w/ in
 - Hard rules as M3: no git, no network in tests, no pip installs (orchestrator
   pre-installed weasyprint), engine Qt-free, UI test files module-Qt-free,
   paste real pytest output. Baseline: 405 tests green.
+
+## M5 application-shell contracts (pinned 2026-12-26, approved by kseddon)
+
+Goal: turn the bare `main()` harness into a usable app WITHOUT touching any
+component outside the ownership manifest. All components (CanvasView tools,
+APTableModel, DirtyDispatcher, ExportDialog, OptimizationPanel, bundle I/O)
+already exist and are tested; M5 is pure wiring + shell tests.
+
+### Ownership (disjoint)
+- Agent L owns: `rfbui/main.py` (expand), `tests/test_ui_shell.py` (new).
+- Read-only for L: everything else, incl. `rfbengine/**`, other `rfbui/**`,
+  `data/**`, `config.yaml` (FROZEN), all existing tests, docs, plan.
+- If a component lacks an API the shell needs, L REPORTS it in `issues`
+  (orchestrator adjudicates); L does not edit component files.
+- Hard rules as M3/M4: no git, no network in tests, no pip installs, engine
+  stays Qt-free, `tests/test_ui_shell.py` module-Qt-free (runtime binding via
+  autouse fixture, mirroring tests/test_ui_export.py), paste real pytest output.
+- Baseline: 437 tests green before and after; suite command
+  `/home/kseddon/Projects/.venv/bin/python -m pytest tests/ -o addopts="" -q`.
+
+### MainWindow pins (objectNames are the contract; tests/test_ui_main.py and
+### tests/test_ui_export.py keep passing — do not break existing objectNames:
+### main_toolbar, floor_switcher, scope, ap_table, layer_*)
+- Menu bar with one `&File` menu (objectName `file_menu`) containing, in order,
+  actions with these objectNames and texts:
+  - `new_project_action` "&New Project" — builds an empty ProjectDesign via
+    floor.py's real API (audit constructor/defaults; floor named "Floor 1"),
+    then `set_project`.
+  - `open_bundle_action` "&Open Bundle…" — QFileDialog filter
+    "Wireless survey (*.wsurvey)"; load via rfbengine.bundle's real function
+    (audit name/signature); `set_project`.
+  - `save_bundle_action` "&Save Bundle" — saves to the current bundle path if
+    known, else prompts Save As; atomic per bundle.py.
+  - `save_bundle_as_action` "&Save Bundle As…" — always prompts.
+  - `import_image_action` "&Import Floor-Plan Image…" — QFileDialog png/jpg/
+    jpeg/bmp → QImage → `canvas.set_floor_image`; if no project/floor exists,
+    create one (floor name = file stem). Image import is NOT an RF geometry
+    change: never mark the dispatcher dirty.
+  - `export_action` "&Export…" — opens ExportDialog MODELESS (setModal(False),
+    show()); call `dialog.set_project(window.project)` each time it opens.
+  - `quit_action` "E&xit".
+- All file pickers route through module-level helpers in main.py:
+  `_pick_open_bundle`, `_pick_save_bundle`, `_pick_image_file` — tests
+  monkeypatch these instead of fighting QFileDialog.
+- Tool palette toolbar (objectName `tool_palette`): nine checkable actions in
+  Tool-enum order (pan, calibrate, wall, obstacle, zone, ap_place, measure,
+  select, erase), objectNames `tool_<value>`, in a QActionGroup (exclusive,
+  pan checked by default); `triggered` → `canvas.set_tool(Tool.<value>)`.
+  Plus non-checkable `fit_action` "Fit" → `canvas.fit_to_floor`, and
+  checkable `unlock_floor_action` "Unlock Floor" reflecting
+  `canvas.floor_locked` state (best-effort sync on floor switch).
+- Docks: OptimizationPanel (already a QDockWidget) docked in the RIGHT dock
+  area (stacks under the AP dock). Window syncs `panel.set_floor(current_floor)`
+  on every floor switch; the panel's own revert/refresh path stays as built
+  (do not double-refresh). ExportDialog is modeless (not docked).
+- Status bar reports bundle save/open results and export completion/failure.
+- `main(argv)` and `MainWindow(project=None, dispatcher=None, recompute=None,
+  parent=None)` signatures UNCHANGED. `main()` never overrides QT_QPA_PLATFORM
+  (offscreen for tests, xcb interactive — spec §16/§17).
+
+### tests/test_ui_shell.py coverage (offscreen, module-Qt-free, no network)
+- File menu actions exist with pinned objectNames/texts; each action is
+  connected (triggering new_project_action yields a 1-floor project in the
+  floor switcher).
+- Tool palette: exclusive check state tracks `canvas.tool`; clicking each tool
+  action sets it.
+- Save→open round-trip: save a project to a tmp .wsurvey, open it back,
+  project geometry identical (use bundle's own integrity checks).
+- Import image sets the floor image and does NOT invoke dispatcher callbacks
+  (count unchanged).
+- export_action opens the dialog with the project set; OptimizationPanel is
+  docked and `engine_available` reflects config.yaml.
+- Existing baseline (437) stays green — run the full suite, paste the tail.
