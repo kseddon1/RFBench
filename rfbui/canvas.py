@@ -195,11 +195,10 @@ ZOOM_FACTOR: float = 1.25
 
 # Readability palette (spec §6): desaturated translucent fills ~12-18% alpha.
 _FILL_ALPHA = int(round(0.15 * 255))  # ~15% (zones/obstacles only)
-# Heatmap cells are drawn fully opaque so the rendered color matches the
-# Signal Strength legend swatch exactly. Cells outside the signal-strength
-# mask range are hidden (alpha 0), so the floor plan still shows through
-# where there is no coverage.
-_HEATMAP_ALPHA = 255
+# Heatmap cells use ~50% alpha so the floor plan stays visible underneath
+# while each 10 dBm shade remains distinguishable. Cells outside the
+# signal-strength mask range are hidden (alpha 0).
+_HEATMAP_ALPHA = int(round(0.50 * 255))  # ~50%
 _ZONE_FILL = QColor(100, 116, 139, _FILL_ALPHA)  # slate, desaturated
 _OBSTACLE_FILL = QColor(148, 163, 184, _FILL_ALPHA)
 #: v1.5 goal §1: walls are teal #0F766E, 2 px solid (replaces slate).
@@ -236,7 +235,7 @@ _STEP_COLORS = [
     (74, 222, 128),   # step 4: -50 to -40, light green
     (134, 239, 172),  # step 5: -40 to -30, brighter green
     (209, 250, 229),  # step 6: -30 to -20, very light green
-    (135, 206, 250),  # step 7: -20 and above, light sky blue (strongest)
+    (229, 245, 229),  # step 7: -20 and above, very light green (strongest)
 ]
 _STEP_COLORS_ARR = np.array(_STEP_COLORS, dtype=np.float32)
 
