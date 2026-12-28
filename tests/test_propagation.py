@@ -47,7 +47,12 @@ from tests.rf_core_fixtures import (
 # Frozen golden snapshot of compute_signal(golden_floor(), 1.0):
 # sha256 of the contiguous float32 bytes. Verified identical across separate
 # OS processes (two interpreter runs produced this same digest).
-GOLDEN_SHA256 = "ab6ebf27161ee31ca14e20913d71b6a622e27e2943384b40a70f2798addbd9b8"
+#
+# 2026-12-28: refreshed ab6ebf27… -> 2ab4e2df… by the F8 close-in clamp fix
+# (geometry.FSPL_DISTANCE_EPS_FT 1e-6 ft -> 1 m). Only cells within 1 m of an
+# AP changed; the spot-value test is unaffected (those cells sit > 1 m from any
+# AP). See docs/MATHEMATICS.md §5 and the PROJECT_PLAN decision log.
+GOLDEN_SHA256 = "2ab4e2df5b082286aa260977c8b930b9b08cc2ade626b6c5d81a2d3c6992f710"
 
 
 # --------------------------------------------------------------------- shape/grid

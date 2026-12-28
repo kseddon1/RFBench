@@ -6,6 +6,7 @@ separated from the PyQt6 UI and the local VLM auto-tuner.
 
 - **Goal specification:** `docs/RFBench_goal_v1.4.md` (handoff edition v1.4)
 - **Module contracts:** `docs/ARCHITECTURE.md`
+- **Mathematics reference:** `docs/MATHEMATICS.md` (heatmap model, materials, audit cross-refs)
 - **Progress (single source of truth):** `PROJECT_PLAN.md`
 
 ## Layout

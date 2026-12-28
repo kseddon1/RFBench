@@ -52,6 +52,7 @@ blockage, or decision is recorded here immediately with evidence.
 
 | 2026-12-26 | M4 agent-caught brief error: orchestrator dispatch example "0 dBm -> 1 W" contradicted the pinned tx_power_w = 10**((dbm-30)/10) (spec §5); J implemented the PIN (0 dBm = 0.001 W, 30 dBm = 1 W, 20 dBm = 0.1 W) — pin correct, brief example wrong; no code change | M4 verification |
 | 2026-12-26 | M5 orchestrator UI-defect fixes: (1) canvas.py::_rescale_image_item called QGraphicsItem.setScale(fpp, fpp) — the PyQt6 6.12.2 binding is single-positional-arg (TypeError on any set_floor_image when a floor exists; probe confirmed "setScale(self, scale: float, /): too many arguments"); fixed to setScale(fpp), L's guard in main.py deleted as dead code. (2) vlm_panel.py set a QVBoxLayout directly on the QDockWidget — Qt REFUSES the second layout (warning) and the 6 controls parented to the dock had no layout manager (VLM dock would render collapsed/empty in a real window; offscreen tests cannot see geometry); fixed with the standard content-widget + setWidget pattern | M5 verification |
+| 2026-12-28 | F8 close-in clamp fix: geometry.FSPL_DISTANCE_EPS_FT 1e-6 ft -> 1 m (1/FT_PER_M), replacing the unphysical -83.6 dB FSPL / ~+105 dBm RSSI at the AP's own cell with the industry close-in reference convention; golden tensor sha256 refreshed ab6ebf27… -> 2ab4e2df… (only cells within 1 m of an AP changed; spot-value test unaffected) | Math audit 2026-12-28 (F8); docs/MATHEMATICS.md §5 |
 
 ## Progress log
 

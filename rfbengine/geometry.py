@@ -35,9 +35,13 @@ __all__ = [
 #: Conversion constant pinned by spec §5: 1 ft = 0.3048 m exactly.
 FT_PER_M: float = 0.3048
 
-#: Non-positive distances are clamped to this many feet before FSPL math so
-#: log10 never sees 0 or a negative argument. Documented clamp, per contract.
-FSPL_DISTANCE_EPS_FT: float = 1e-6
+#: Close-in reference distance (audit F8 fix, 2026-12-28): distances shorter
+#: than this clamp to 1 metre before FSPL math — the industry close-in (CI)
+#: reference convention. Replaces the old 1e-6 ft epsilon, which produced an
+#: unphysical FSPL of -83.6 dB (RSSI ~ +105 dBm) at the cell containing an AP.
+#: Exactly 1 m in feet (1 / 0.3048 = 3.280839895013123 ft); also keeps log10
+#: finite for zero/negative distances, per the documented clamp contract.
+FSPL_DISTANCE_EPS_FT: float = 1.0 / FT_PER_M
 
 #: Snap policies accepted by ``snap_angle_deg``.
 VALID_SNAP_MODES: tuple[str, ...] = ("0/45/90", "none")
