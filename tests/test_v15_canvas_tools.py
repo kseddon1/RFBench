@@ -49,15 +49,19 @@ def _qt():
     global Qt, QApplication, QEvent, QPoint, QPointF, QContextMenuEvent, QUndoStack
     global CanvasView, Tool, DirtyDispatcher, MainWindow
     global QGraphicsEllipseItem, QGraphicsSimpleTextItem, QMessageBox
+    global QLabel, QTableWidget, QDialog
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import (QEvent as _Ev, QPoint as _QP,
                              QPointF as _QPF, Qt as _Qt)
     from PyQt6.QtGui import (QColor as _QC, QContextMenuEvent as _QCE,
                              QUndoStack as _QS)
     from PyQt6.QtWidgets import (QApplication as _QA,
+                                 QDialog as _QD,
                                  QGraphicsEllipseItem as _GE,
                                  QGraphicsSimpleTextItem as _GT,
-                                 QMessageBox as _QMB)
+                                 QLabel as _QL,
+                                 QMessageBox as _QMB,
+                                 QTableWidget as _QTW)
     from rfbui.canvas import CanvasView as _CV, Tool as _T
     from rfbui.dispatcher import DirtyDispatcher as _DD
     from rfbui.main import MainWindow as _MW
@@ -68,6 +72,7 @@ def _qt():
     CanvasView, Tool, DirtyDispatcher, MainWindow = _CV, _T, _DD, _MW
     QGraphicsEllipseItem, QGraphicsSimpleTextItem = _GE, _GT
     QColor, QMessageBox = _QC, _QMB
+    QLabel, QTableWidget, QDialog = _QL, _QTW, _QD
     yield
 
 
@@ -291,9 +296,9 @@ def test_calibrate_dialog_cancel_leaves_floor_unlocked(monkeypatch):
     assert cv.floor.view_state.floor_lock is False
 
 
-def test_snapshot_rows_nearest_aps(monkeypatch):
-    """_snapshot_rows returns the nearest enabled APs with per-AP RSSI at the
-    clicked cell, sorted by distance (nearest first)."""
+def test_snapshot_rows_top_aps_by_signal(monkeypatch):
+    """_snapshot_rows returns the top enabled APs by signal strength at the
+    clicked cell, sorted strongest to weakest (highest RSSI first)."""
     floor = make_floor(fpp=0.25)
     common = dict(
         enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
@@ -308,6 +313,7 @@ def test_snapshot_rows_nearest_aps(monkeypatch):
     ]
     gy, gx = grid_dims(floor)  # (75, 100)
     tensor = np.zeros((gy, gx, 3), dtype=np.float32)
+    # ap-1 strongest (-50), ap-2 mid (-80), ap-3 weakest (-95)
     tensor[10, 10, :] = [-50.0, -80.0, -95.0]
     monkeypatch.setattr("rfbui.canvas.compute_signal", lambda floor: tensor)
     cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
@@ -315,8 +321,8 @@ def test_snapshot_rows_nearest_aps(monkeypatch):
     cv.reset_view()
     rows = cv._snapshot_rows(QPointF(10.5, 10.5))
     assert len(rows) == 3
+    # Strongest first: ap-1 (-50), then ap-2 (-80), then ap-3 (-95)
     assert rows[0][1].id == "ap-1"
-    assert rows[0][0] == pytest.approx(0.7071, abs=1e-4)
     assert rows[0][2] == pytest.approx(-50.0)
     assert rows[1][1].id == "ap-2"
     assert rows[1][2] == pytest.approx(-80.0)
@@ -365,6 +371,61 @@ def test_show_coverage_snapshot_compute_failure_shows_message(monkeypatch):
     cv._show_coverage_snapshot(QPointF(10.0, 10.0))
     assert shown, "expected QMessageBox.information to be shown"
     assert "Coverage Snapshot" in str(shown[0])
+
+
+def test_show_coverage_snapshot_shows_top_dbm_and_channel(monkeypatch):
+    """Coverage Snapshot dialog shows top dBm and top 5 APs sorted strongest
+    to weakest with name, signal strength, and channel columns."""
+    floor = make_floor(fpp=0.25)
+    common = dict(
+        enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
+        pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
+        band="5", width_mhz=20, tx_power_dbm=20.0,
+        spatial_streams=2, guard_interval_us=800,
+    )
+    floor.aps = [
+        APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0,
+                 channel=36, **common),
+        APRecord(id="ap-2", name="AP Two", x_ft=50.0, y_ft=10.0,
+                 channel=40, **common),
+    ]
+    gy, gx = grid_dims(floor)
+    tensor = np.zeros((gy, gx, 2), dtype=np.float32)
+    # ap-1 at (10,10) strongest (-50), ap-2 at (50,10) weaker (-80)
+    tensor[10, 10, :] = [-50.0, -80.0]
+    monkeypatch.setattr("rfbui.canvas.compute_signal", lambda floor: tensor)
+    cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
+    cv.set_floor(floor)
+    cv.reset_view()
+
+    captured: list = []
+
+    def capture_exec(self):
+        captured.append(self)
+        return 1
+
+    monkeypatch.setattr(QDialog, "exec", capture_exec)
+    cv._show_coverage_snapshot(QPointF(10.5, 10.5))
+    dlg = captured[0]
+    # Top signal strength label
+    labels = dlg.findChildren(QLabel)
+    label_texts = [l.text() for l in labels]
+    assert any("Top signal strength:" in t for t in label_texts), label_texts
+    assert any("-50.0 dBm" in t for t in label_texts), label_texts
+    # Table columns: AP, Signal Strength, Channel
+    table = dlg.findChild(QTableWidget)
+    assert table is not None
+    assert table.columnCount() == 3
+    hdr = [table.horizontalHeaderItem(c).text() for c in range(3)]
+    assert hdr == ["AP", "Signal Strength", "Channel"], hdr
+    # Row 0: strongest AP first
+    assert table.item(0, 0).text() == "AP One"
+    assert table.item(0, 1).text() == "-50.0 dBm"
+    assert table.item(0, 2).text() == "36"
+    # Row 1: weaker AP second
+    assert table.item(1, 0).text() == "AP Two"
+    assert table.item(1, 1).text() == "-80.0 dBm"
+    assert table.item(1, 2).text() == "40"
 
 
 # ------------------------------------------------------------- SELECT / drag

@@ -764,10 +764,10 @@ class CanvasView(QGraphicsView):
         return QColor(r, g, b)
 
     def _snapshot_rows(self, point) -> list:
-        """Right-click snapshot computation: predicted RSSI from the nearest
-        5 enabled APs at the given scene point. Returns ``[(dist_ft, ap,
-        rssi_dbm), ...]`` sorted by distance (nearest first). Pure of Qt so it
-        can be tested headlessly."""
+        """Right-click snapshot computation: predicted RSSI from the enabled
+        APs at the given scene point. Returns ``[(dist_ft, ap, rssi_dbm),
+        ...]`` for the top 5 APs sorted by signal strength (strongest first).
+        Pure of Qt so it can be tested headlessly."""
         if self._floor is None:
             return []
         floor = self._floor
@@ -791,12 +791,14 @@ class CanvasView(QGraphicsView):
         for k, ap in enumerate(enabled):
             rows.append((math.hypot(ap.x_ft - px, ap.y_ft - py), ap,
                          float(per_ap[k])))
-        rows.sort(key=lambda r: r[0])
+        rows.sort(key=lambda r: r[2], reverse=True)
         return rows[:5]
 
     def _show_coverage_snapshot(self, point) -> None:
-        """Right-click snapshot: predicted RSSI from the nearest 5 enabled APs
-        at the clicked floor location (goal: right-click coverage snapshot)."""
+        """Right-click snapshot: predicted RSSI from the enabled APs at the
+        clicked floor location. Shows the top dBm signal strength and the top
+        5 APs sorted strongest to weakest, with AP name, signal strength, and
+        channel."""
         if self._floor is None:
             return
         top = self._snapshot_rows(point)
@@ -811,24 +813,26 @@ class CanvasView(QGraphicsView):
                                         "location.")
             return
         px, py = float(point.x()), float(point.y())
+        top_rssi = top[0][2]
         dlg = QDialog(self)
         dlg.setWindowTitle("Coverage Snapshot")
         dlg.setModal(True)
         layout = QVBoxLayout(dlg)
         layout.addWidget(QLabel(f"Location: ({px:.1f}, {py:.1f}) ft"))
-        layout.addWidget(QLabel("Predicted RSSI from the nearest 5 APs:"))
+        layout.addWidget(QLabel(f"Top signal strength: {top_rssi:.1f} dBm"))
+        layout.addWidget(QLabel("Top 5 APs by signal strength (highest → lowest):"))
         table = QTableWidget(len(top), 3, dlg)
-        table.setHorizontalHeaderLabels(["AP", "Distance", "RSSI"])
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        table.setHorizontalHeaderLabels(["AP", "Signal Strength", "Channel"])
+        table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch)
         for r, (dist, ap, rssi) in enumerate(top):
             table.setItem(r, 0, QTableWidgetItem(ap.name or ap.id))
-            table.setItem(r, 1, QTableWidgetItem(f"{dist:.1f} ft"))
             item = QTableWidgetItem(f"{rssi:.1f} dBm")
             item.setForeground(self._rssi_color(rssi))
-            table.setItem(r, 2, item)
-        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            table.setItem(r, 1, item)
+            table.setItem(r, 2, QTableWidgetItem(str(ap.channel)))
         layout.addWidget(table)
-        btns = QDialogButtonBox(QDialogButtonBox.Ok, dlg)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
         btns.accepted.connect(dlg.accept)
         layout.addWidget(btns)
         dlg.exec()
