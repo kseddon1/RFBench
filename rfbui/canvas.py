@@ -195,10 +195,11 @@ ZOOM_FACTOR: float = 1.25
 
 # Readability palette (spec §6): desaturated translucent fills ~12-18% alpha.
 _FILL_ALPHA = int(round(0.15 * 255))  # ~15% (zones/obstacles only)
-# Heatmap cells are drawn over the floor plan, so they need a much higher
-# alpha to stay distinguishable per 10 dBm step. ~85% keeps light sky blue
-# from washing out to white while still letting the floor plan show through.
-_HEATMAP_ALPHA = int(round(0.85 * 255))  # ~85%
+# Heatmap cells are drawn fully opaque so the rendered color matches the
+# Signal Strength legend swatch exactly. Cells outside the signal-strength
+# mask range are hidden (alpha 0), so the floor plan still shows through
+# where there is no coverage.
+_HEATMAP_ALPHA = 255
 _ZONE_FILL = QColor(100, 116, 139, _FILL_ALPHA)  # slate, desaturated
 _OBSTACLE_FILL = QColor(148, 163, 184, _FILL_ALPHA)
 #: v1.5 goal §1: walls are teal #0F766E, 2 px solid (replaces slate).

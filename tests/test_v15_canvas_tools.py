@@ -530,14 +530,14 @@ def test_heatmap_colormap_stepped_10dbm():
         return (row[2], row[1], row[0], row[3])
 
     # Each 10 dBm step -> a distinct shade within its hue family.
-    assert bgra(0) == (139, 0, 0, 217)      # -90: step 0, dark red (weakest)
-    assert bgra(1) == (220, 38, 38, 217)    # -80: step 1, red
-    assert bgra(2) == (234, 88, 12, 217)    # -70: step 2, dark orange
-    assert bgra(3) == (34, 197, 94, 217)    # -60: step 3, green (at/above cutoff)
-    assert bgra(4) == (74, 222, 128, 217)   # -50: step 4, light green
-    assert bgra(5) == (134, 239, 172, 217)  # -40: step 5, brighter green
-    assert bgra(6) == (209, 250, 229, 217)  # -30: step 6, very light green
-    assert bgra(7) == (135, 206, 250, 217)  # -20: step 7, light sky blue
+    assert bgra(0) == (139, 0, 0, 255)      # -90: step 0, dark red (weakest)
+    assert bgra(1) == (220, 38, 38, 255)    # -80: step 1, red
+    assert bgra(2) == (234, 88, 12, 255)    # -70: step 2, dark orange
+    assert bgra(3) == (34, 197, 94, 255)    # -60: step 3, green (at/above cutoff)
+    assert bgra(4) == (74, 222, 128, 255)   # -50: step 4, light green
+    assert bgra(5) == (134, 239, 172, 255)  # -40: step 5, brighter green
+    assert bgra(6) == (209, 250, 229, 255)  # -30: step 6, very light green
+    assert bgra(7) == (135, 206, 250, 255)  # -20: step 7, light sky blue
 
 
 def test_heatmap_colormap_clamps_below_weak_floor():
@@ -554,8 +554,8 @@ def test_heatmap_colormap_clamps_below_weak_floor():
         row = b[y * 4:y * 4 + 4]
         return (row[2], row[1], row[0], row[3])
 
-    assert bgra(0) == (139, 0, 0, 217)  # -95 clamps to step 0
-    assert bgra(1) == (139, 0, 0, 217)  # -100 clamps to step 0
+    assert bgra(0) == (139, 0, 0, 255)  # -95 clamps to step 0
+    assert bgra(1) == (139, 0, 0, 255)  # -100 clamps to step 0
 
 
 def test_heatmap_colormap_negative53_is_green():
@@ -573,7 +573,7 @@ def test_heatmap_colormap_negative53_is_green():
         row = b[y * 4:y * 4 + 4]
         return (row[2], row[1], row[0], row[3])
 
-    assert bgra(0) == (34, 197, 94, 217)  # -53 → step 3 → green
+    assert bgra(0) == (34, 197, 94, 255)  # -53 → step 3 → green
 
 
 def test_signal_and_cci_layer_toggles_are_independent():
