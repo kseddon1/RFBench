@@ -231,14 +231,48 @@ def test_measure_two_click_still_commits():
 
 def test_calibrate_dialog_sets_fpp_and_locks(monkeypatch):
     cv = make_canvas()
+    # reset_view (scale 1): 100 viewport px == 100 scene ft here.
+    # User says those two points are 200 ft apart, so fpp must double 0.25 -> 0.5.
     monkeypatch.setattr("rfbui.canvas._ask_known_distance_ft",
-                        lambda parent=None: 100.0)
+                        lambda parent=None: 200.0)
     cv.unlock_floor()  # ViewState.floor_lock defaults True
     cv.set_tool(Tool.CALIBRATE)
     press(cv, 0, 0)
     press(cv, 100, 0)
-    assert cv.floor.calibration.feet_per_pixel == pytest.approx(1.0)
+    assert cv.floor.calibration.feet_per_pixel == pytest.approx(0.5)
     assert cv.floor.view_state.floor_lock is True
+
+
+def test_calibrate_true_distance_leaves_fpp_unchanged(monkeypatch):
+    """Calibration is zoom-invariant: when the entered distance equals the true
+    scene distance between the two clicked image features, fpp is unchanged —
+    at any zoom (the old viewport-pixel formula changed fpp whenever the view
+    was zoomed or fit-to-floor)."""
+    # Scale 1: clicks (0,0)-(100,0) are 100 scene ft apart; user enters 100 ft.
+    cv = make_canvas()
+    cv.unlock_floor()
+    monkeypatch.setattr("rfbui.canvas._ask_known_distance_ft",
+                        lambda parent=None: 100.0)
+    cv.set_tool(Tool.CALIBRATE)
+    press(cv, 0, 0)
+    press(cv, 100, 0)
+    assert cv.floor.calibration.feet_per_pixel == pytest.approx(0.25)
+    assert cv.floor.view_state.floor_lock is True
+
+    # Zoom to 2x: the same two image features (0,0)-(100,0 ft) are now 200
+    # viewport px apart. User still enters 100 ft -> fpp must stay 0.25.
+    cv2 = make_canvas()
+    cv2.unlock_floor()
+    cv2.reset_view()
+    cv2.scale(2.0, 2.0)
+    cv2._cum_scale = 2.0
+    monkeypatch.setattr("rfbui.canvas._ask_known_distance_ft",
+                        lambda parent=None: 100.0)
+    cv2.set_tool(Tool.CALIBRATE)
+    press(cv2, 0, 0)
+    press(cv2, 200, 0)
+    assert cv2.floor.calibration.feet_per_pixel == pytest.approx(0.25)
+    assert cv2.floor.view_state.floor_lock is True
 
 
 def test_calibrate_dialog_cancel_leaves_floor_unlocked(monkeypatch):

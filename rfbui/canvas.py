@@ -815,15 +815,22 @@ class CanvasView(QGraphicsView):
             return
         first_vp = self._calib_first_vp
         self._calib_first_vp = None
-        # Span is measured in VIEWPORT pixels: the user clicks two points a
-        # known real-world distance apart on screen, so fpp = known_ft / px.
-        px_dist = math.hypot(viewport_pt.x() - first_vp.x(),
-                              viewport_pt.y() - first_vp.y())
-        if self._floor is None or px_dist <= 0:
+        # Span is measured in SCENE FEET: map both clicks back through the
+        # current view transform so the result is zoom-invariant. The view
+        # transform encodes the current calibration, so the scene distance
+        # between the two clicks is the distance under the current fpp, and
+        # fpp_new = fpp_old * known_ft / scene_dist keeps ft-per-image-pixel
+        # consistent regardless of zoom / fit-to-floor.
+        first_pt = self.mapToScene(first_vp)
+        second_pt = self.mapToScene(viewport_pt)
+        scene_dist = math.hypot(second_pt.x() - first_pt.x(),
+                                second_pt.y() - first_pt.y())
+        if self._floor is None or scene_dist <= 0:
             self.status_message.emit("calibration cancelled (zero pixel span)")
             return
+        fpp_old = self._floor.calibration.feet_per_pixel
         if self.known_distance_provider is not None:
-            known_ft = self.known_distance_provider(px_dist)
+            known_ft = self.known_distance_provider(scene_dist)
         else:
             # v1.5: modal "known distance (ft)" entry (module-level seam so
             # headless tests can monkeypatch rfbui.canvas._ask_known_distance_ft).
@@ -832,7 +839,7 @@ class CanvasView(QGraphicsView):
             self.status_message.emit(
                 "calibration: known distance cancelled or invalid")
             return
-        self.apply_calibration(known_ft / px_dist)
+        self.apply_calibration(fpp_old * known_ft / scene_dist)
 
     def apply_calibration(self, feet_per_pixel: float) -> None:
         """Set the floor scale + lock it (spec §7 floor_lock).
