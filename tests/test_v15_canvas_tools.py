@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from rfbengine.floor import (
+    APRecord,
     Calibration,
     CeilingZone,
     FloorDesign,
@@ -25,6 +26,7 @@ from rfbengine.floor import (
     ViewState,
     Wall,
 )
+from rfbengine.propagation import grid_dims
 
 Qt = None
 QApplication = None
@@ -288,6 +290,45 @@ def test_calibrate_dialog_cancel_leaves_floor_unlocked(monkeypatch):
     assert cv.floor.view_state.floor_lock is False
 
 
+def test_snapshot_rows_nearest_aps(monkeypatch):
+    """_snapshot_rows returns the nearest enabled APs with per-AP RSSI at the
+    clicked cell, sorted by distance (nearest first)."""
+    floor = make_floor(fpp=0.25)
+    common = dict(
+        enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
+        pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
+        band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
+        spatial_streams=2, guard_interval_us=800,
+    )
+    floor.aps = [
+        APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0, **common),
+        APRecord(id="ap-2", name="AP Two", x_ft=50.0, y_ft=10.0, **common),
+        APRecord(id="ap-3", name="AP Three", x_ft=90.0, y_ft=10.0, **common),
+    ]
+    gy, gx = grid_dims(floor)  # (75, 100)
+    tensor = np.zeros((gy, gx, 3), dtype=np.float32)
+    tensor[10, 10, :] = [-50.0, -80.0, -95.0]
+    monkeypatch.setattr("rfbui.canvas.compute_signal", lambda floor: tensor)
+    cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
+    cv.set_floor(floor)
+    cv.reset_view()
+    rows = cv._snapshot_rows(QPointF(10.5, 10.5))
+    assert len(rows) == 3
+    assert rows[0][1].id == "ap-1"
+    assert rows[0][0] == pytest.approx(0.7071, abs=1e-4)
+    assert rows[0][2] == pytest.approx(-50.0)
+    assert rows[1][1].id == "ap-2"
+    assert rows[1][2] == pytest.approx(-80.0)
+    assert rows[2][1].id == "ap-3"
+    assert rows[2][2] == pytest.approx(-95.0)
+
+
+def test_snapshot_rows_returns_empty_without_enabled_aps():
+    cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
+    cv.set_floor(make_floor())
+    assert cv._snapshot_rows(QPointF(10.0, 10.0)) == []
+
+
 # ------------------------------------------------------------- SELECT / drag
 
 
@@ -430,12 +471,14 @@ def test_cci_layer_toggle_is_view_state_only():
 
 
 def test_heatmap_colormap_green_orange_red():
-    """User request 2026-12-28 (goal §5.4): strong -> green, mid -> orange,
-    weak (at cutoff) -> red; below-cutoff cells slate grey-out."""
+    """User request 2026-12-28 (goal §5.4): strong (>= cutoff -67) -> green,
+    mid (weak floor -90 .. cutoff) -> orange, weak (<= weak floor) -> red.
+    No slate grey-out: below-cutoff cells are orange -> red."""
     win = MainWindow(project=make_project())
     cv = win.canvas
     cv.set_signal_mask(-100, 0)  # open window: no cell is mask-hidden
     cutoff = cv.min_rssi_dbm  # -67
+    weak_floor = -90.0
     tensor = np.array([[[cutoff]], [[cutoff + 20.0]], [[cutoff + 40.0]],
                        [[cutoff - 10.0]]])  # (grid_y, grid_x, radios)
     cv.render_heatmap(tensor)
@@ -447,10 +490,10 @@ def test_heatmap_colormap_green_orange_red():
         row = b[y * 4:y * 4 + 4]
         return (row[2], row[1], row[0], row[3])
 
-    assert bgra(0) == (220, 38, 38, 38)    # at cutoff -> red
-    assert bgra(1) == (249, 115, 22, 38)   # mid -> orange
-    assert bgra(2) == (22, 163, 74, 38)    # strong -> green
-    assert bgra(3) == (71, 85, 105, 30)    # below cutoff -> slate grey-out
+    assert bgra(0) == (22, 163, 74, 38)    # at cutoff -> green
+    assert bgra(1) == (22, 163, 74, 38)    # strong -> green
+    assert bgra(2) == (22, 163, 74, 38)    # stronger -> green
+    assert bgra(3) == (219, 121, 28, 38)   # below cutoff -> orange (toward red)
 
 
 def test_signal_and_cci_layer_toggles_are_independent():

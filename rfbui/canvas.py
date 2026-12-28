@@ -114,6 +114,13 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QDoubleSpinBox,
+    QHeaderView,
+    QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QMessageBox,
+    QAbstractItemView,
 )
 
 from rfbengine.floor import (
@@ -128,6 +135,7 @@ from rfbengine.floor import (
     Wall,
 )
 from rfbengine.geometry import hit_test_distance, point_in_polygon, snap_angle_deg
+from rfbengine.propagation import compute_signal, grid_dims
 
 __all__ = [
     "Tool",
@@ -191,11 +199,16 @@ _ZONE_FILL = QColor(100, 116, 139, _FILL_ALPHA)  # slate, desaturated
 _OBSTACLE_FILL = QColor(148, 163, 184, _FILL_ALPHA)
 #: v1.5 goal §1: walls are teal #0F766E, 2 px solid (replaces slate).
 _WALL_PEN = QPen(QColor(15, 118, 110), 2)
+_WALL_PEN.setCosmetic(True)  # stroke width stays constant on screen at any zoom
 #: Obstacles/zones keep the v1.4 slate stroke (goal only re-colors walls).
 _ENTITY_PEN = QPen(QColor(51, 65, 85), 2)
+_ENTITY_PEN.setCosmetic(True)
 _AP_MARKER_PEN = QPen(QColor(30, 58, 138), 1)
+_AP_MARKER_PEN.setCosmetic(True)
 _MEASURE_PEN = QPen(QColor(15, 118, 110), 1, Qt.PenStyle.DotLine)
+_MEASURE_PEN.setCosmetic(True)
 _HIGHLIGHT_PEN = QPen(QColor(234, 88, 12), 3)
+_HIGHLIGHT_PEN.setCosmetic(True)
 _HALO_FILL = QColor(241, 245, 249, 210)
 _AP_MARKER = QColor(37, 99, 235, 200)
 _SLATE_GREYOUT = QColor(71, 85, 105)
@@ -694,9 +707,18 @@ class CanvasView(QGraphicsView):
         if self._floor is None:
             event.ignore()
             return
-        hit = self._hit_entity(self.mapToScene(event.pos()))
+        pt = self.mapToScene(event.pos())
+        hit = self._hit_entity(pt)
         if hit is None:
-            event.ignore()
+            # Right-click on empty floor: offer a coverage snapshot at the
+            # click location (goal: right-click snapshot of nearest 5 APs).
+            menu = QMenu(self)
+            menu.setObjectName("floor_context_menu")
+            act = menu.addAction("Coverage Snapshot…")
+            act.triggered.connect(lambda _=False, p=pt: self._show_coverage_snapshot(p))
+            self._last_context_menu = menu
+            menu.popup(event.globalPos())
+            event.accept()
             return
         self._set_selection(hit)
         menu = QMenu(self)
@@ -708,6 +730,84 @@ class CanvasView(QGraphicsView):
         self._last_context_menu = menu
         menu.popup(event.globalPos())
         event.accept()
+
+    @staticmethod
+    def _rssi_color(rssi_dbm: float) -> QColor:
+        """Screen-constant RSSI colour matching the heatmap ramp:
+        strong (>= cutoff) -> green, mid -> orange, weak (<= -90) -> red."""
+        cutoff = -67.0
+        weak = -90.0
+        if rssi_dbm >= cutoff:
+            return QColor(22, 163, 74)  # green
+        if rssi_dbm <= weak:
+            return QColor(220, 38, 38)  # red
+        t = (rssi_dbm - weak) / (cutoff - weak)  # 0 (weak) .. 1 (cutoff)
+        r = 220 + (22 - 220) * t
+        g = 38 + (163 - 38) * t
+        b = 38 + (74 - 38) * t
+        return QColor(int(r), int(g), int(b))
+
+    def _snapshot_rows(self, point) -> list:
+        """Right-click snapshot computation: predicted RSSI from the nearest
+        5 enabled APs at the given scene point. Returns ``[(dist_ft, ap,
+        rssi_dbm), ...]`` sorted by distance (nearest first). Pure of Qt so it
+        can be tested headlessly."""
+        if self._floor is None:
+            return []
+        floor = self._floor
+        enabled = [ap for ap in floor.aps if ap.enabled]
+        if not enabled:
+            return []
+        px, py = float(point.x()), float(point.y())
+        gy, gx = grid_dims(floor)  # 1 ft cells
+        j = min(max(int(round(px - 0.5)), 0), gx - 1)
+        i = min(max(int(round(py - 0.5)), 0), gy - 1)
+        try:
+            tensor = compute_signal(floor)  # (grid_y, grid_x, num_radios)
+        except ValueError:
+            return []
+        per_ap = tensor[i, j, :]
+        rows = []
+        for k, ap in enumerate(enabled):
+            rows.append((math.hypot(ap.x_ft - px, ap.y_ft - py), ap,
+                         float(per_ap[k])))
+        rows.sort(key=lambda r: r[0])
+        return rows[:5]
+
+    def _show_coverage_snapshot(self, point) -> None:
+        """Right-click snapshot: predicted RSSI from the nearest 5 enabled APs
+        at the clicked floor location (goal: right-click coverage snapshot)."""
+        if self._floor is None:
+            return
+        top = self._snapshot_rows(point)
+        if not top:
+            enabled = [ap for ap in self._floor.aps if ap.enabled]
+            if not enabled:
+                QMessageBox.information(self, "Coverage Snapshot",
+                                        "No enabled APs on this floor.")
+            return
+        px, py = float(point.x()), float(point.y())
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Coverage Snapshot")
+        dlg.setModal(True)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel(f"Location: ({px:.1f}, {py:.1f}) ft"))
+        layout.addWidget(QLabel("Predicted RSSI from the nearest 5 APs:"))
+        table = QTableWidget(len(top), 3, dlg)
+        table.setHorizontalHeaderLabels(["AP", "Distance", "RSSI"])
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        for r, (dist, ap, rssi) in enumerate(top):
+            table.setItem(r, 0, QTableWidgetItem(ap.name or ap.id))
+            table.setItem(r, 1, QTableWidgetItem(f"{dist:.1f} ft"))
+            item = QTableWidgetItem(f"{rssi:.1f} dBm")
+            item.setForeground(self._rssi_color(rssi))
+            table.setItem(r, 2, item)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        layout.addWidget(table)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok, dlg)
+        btns.accepted.connect(dlg.accept)
+        layout.addWidget(btns)
+        dlg.exec()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self.tool in (Tool.WALL, Tool.ZONE):
@@ -1201,8 +1301,10 @@ class CanvasView(QGraphicsView):
         halo.setZValue(50)
         label = QGraphicsSimpleTextItem(f"{dist_ft:.1f} ft")
         label.setFont(QFont("Sans", 9))
+        label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         label.setZValue(51)
         self._scene.addItem(halo)
+        halo.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self._scene.addItem(label)
         mid_x = (a.x() + b.x()) / 2.0
         mid_y = (a.y() + b.y()) / 2.0
@@ -1467,12 +1569,16 @@ class CanvasView(QGraphicsView):
         marker.setPen(QPen(_AP_MARKER_PEN))
         bore = QGraphicsLineItem(0, 0, 4.0, 0)
         bore.setPen(QPen(QColor(30, 58, 138), 2))
+        bore.pen().setCosmetic(True)  # bore line stays constant size on screen
         bore.setRotation(ap.rotation_deg)
+        bore.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         halo = QGraphicsRectItem()
         halo.setBrush(QBrush(_HALO_FILL))
         halo.setPen(QPen(Qt.PenStyle.NoPen))
+        halo.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         label = QGraphicsSimpleTextItem(ap.name or ap.id)
-        label.setFont(QFont("Sans", 9))
+        label.setFont(QFont("Sans", 10))
+        label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         self._position_ap_label(label, r, 2.0 / self._view_scale())
         group.addToGroup(marker)
         group.addToGroup(bore)
@@ -1666,10 +1772,10 @@ class CanvasView(QGraphicsView):
                        min_rssi_dbm: Optional[float] = None) -> None:
         """Render a (grid_y, grid_x, num_radios) RSSI tensor as the heatmap layer.
 
-        Readability (spec §6 + v1.5 goal §5.4): cells below ``min_rssi_dbm``
-        get a low-contrast slate grey-out; cells at/above the cutoff ramp
-        red (weak) -> orange (mid) -> green (strong) with ~15% alpha. The
-        display-only signal-strength mask hides cells outside
+        Readability (spec §6 + v1.5 goal §5.4, user request 2026-12-28):
+        strong signal (>= ``min_rssi_dbm`` cutoff) -> green, mid (weak floor
+        -90 .. cutoff) -> orange, weak (<= -90) -> red, with ~15% alpha.
+        The display-only signal-strength mask hides cells outside
         ``[mask_min_dbm, mask_max_dbm]`` WITHOUT touching the RF dispatcher.
         The tensor is stored so :meth:`set_signal_mask` can re-render it.
         """
@@ -1682,26 +1788,27 @@ class CanvasView(QGraphicsView):
             return
         self._heatmap_tensor = tensor  # kept for display-mask re-render
         cutoff = self.min_rssi_dbm if min_rssi_dbm is None else min_rssi_dbm
+        weak_floor = -90.0  # RSSI at/under this is "diminishing" -> red
         per_cell = tensor.max(axis=2)  # (grid_y, grid_x)
         gy, gx = per_cell.shape
-        span = max(40.0, cutoff + 40.0 - cutoff)
+        span = max(1.0, cutoff - weak_floor)
         arr = np.empty((gy, gx, 4), dtype=np.uint8)  # BGRA rows
-        lo = np.clip((per_cell - cutoff) / span, 0.0, 1.0)
-        # Colormap (user request 2026-12-28): red (at cutoff) -> orange
-        # (mid) -> green (strong); below-cutoff cells slate-grey (below).
+        # Colormap (user request 2026-12-28): strong (>= cutoff) -> green,
+        # mid (weak_floor .. cutoff) -> orange, weak (<= weak_floor) -> red.
+        # Continuous ramp: weak_floor=red, mid=orange, cutoff and above=green.
+        lo = np.clip((per_cell - weak_floor) / span, 0.0, 1.0)
         u = lo * 2.0
         ramp = np.where(
             (lo < 0.5)[..., None],
             _RAMP_RED + (_RAMP_ORANGE - _RAMP_RED) * np.clip(u, 0.0, 1.0)[..., None],
             _RAMP_ORANGE + (_RAMP_GREEN - _RAMP_ORANGE) * np.clip(u - 1.0, 0.0, 1.0)[..., None],
         )
-        below = per_cell < cutoff
         # v1.5 display-only mask: hide cells outside [mask_min, mask_max].
         hidden = (per_cell < self.mask_min_dbm) | (per_cell > self.mask_max_dbm)
-        arr[..., 0] = np.where(below, _SLATE_GREYOUT.blue(), ramp[..., 2])
-        arr[..., 1] = np.where(below, _SLATE_GREYOUT.green(), ramp[..., 1])
-        arr[..., 2] = np.where(below, _SLATE_GREYOUT.red(), ramp[..., 0])
-        arr[..., 3] = np.where(hidden, 0, np.where(below, 30, _FILL_ALPHA))
+        arr[..., 0] = ramp[..., 2]  # B
+        arr[..., 1] = ramp[..., 1]  # G
+        arr[..., 2] = ramp[..., 0]  # R
+        arr[..., 3] = np.where(hidden, 0, _FILL_ALPHA)
         self._heatmap_bytes = arr.tobytes()
         image = QImage(arr.tobytes(), gx, gy, QImage.Format.Format_ARGB32)
         pixmap = QPixmap.fromImage(image)
