@@ -480,7 +480,11 @@ class CanvasView(QGraphicsView):
         #: whose predicted RSSI falls outside [mask_min_dbm, mask_max_dbm]
         #: are hidden. NEVER touches the RF dispatcher.
         self.mask_min_dbm: float = -100.0
-        self.mask_max_dbm: float = self.min_rssi_dbm
+        #: Default max is 0 dBm (above any realistic WiFi RSSI) so ALL cells
+        #: are shown by default. The old default of min_rssi_dbm (-67) hid
+        #: every cell stronger than the cutoff — strong signal (green/blue)
+        #: rendered transparent/white, which is why the heatmap looked blank.
+        self.mask_max_dbm: float = 0.0
         #: v1.5: default radio attributes for newly placed APs (config.yaml
         #: ``defaults.ap``); merged over the v1.4 built-in defaults.
         self.ap_defaults: dict = {}
@@ -1835,7 +1839,7 @@ class CanvasView(QGraphicsView):
         item.setTransform(
             QTransform.fromScale(extent.width() / gx, extent.height() / gy)
         )
-        item.setZValue(0)
+        item.setZValue(0.5)  # above floor_image (Z=0), below zones (Z=1)
         self._register_layer_item("heatmap", item)
 
     def set_signal_mask(self, min_dbm: float, max_dbm: float) -> None:
@@ -1884,7 +1888,7 @@ class CanvasView(QGraphicsView):
         item.setTransform(
             QTransform.fromScale(extent.width() / gx, extent.height() / gy)
         )
-        item.setZValue(0)
+        item.setZValue(0.5)  # above floor_image (Z=0), below zones (Z=1)
         self._register_layer_item("cci", item)
 
     def clear_heatmap(self) -> None:

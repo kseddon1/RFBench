@@ -588,7 +588,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(QLabel("Max dBm (hide stronger):"))
         self.signal_max_slider = QSlider(Qt.Orientation.Horizontal, widget)
         self.signal_max_slider.setObjectName("signal_max_slider")
-        self.signal_max_slider.setRange(-100, -30)
+        self.signal_max_slider.setRange(-100, 0)
         self.signal_max_slider.setValue(int(self.canvas.mask_max_dbm))
         self.signal_max_label = QLabel(self._fmt_dbm(self.canvas.mask_max_dbm))
         self.signal_max_label.setObjectName("signal_max_label")
