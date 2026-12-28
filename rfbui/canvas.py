@@ -235,7 +235,7 @@ _STEP_COLORS = [
     (74, 222, 128),   # step 4: -50 to -40, light green
     (134, 239, 172),  # step 5: -40 to -30, brighter green
     (209, 250, 229),  # step 6: -30 to -20, very light green
-    (0, 0, 139),      # step 7: -20 and above, dark blue (strongest)
+    (173, 216, 230),  # step 7: -20 and above, light blue (strongest)
 ]
 _STEP_COLORS_ARR = np.array(_STEP_COLORS, dtype=np.float32)
 
