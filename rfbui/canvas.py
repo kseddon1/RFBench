@@ -223,15 +223,19 @@ _WALL_SNAP_MODE = "0/45/90"
 #: 10 dBm step within each hue family — red (weak), orange (mid), green
 #: (strong). 10 dBm = 10x less signal, so each step is an order of magnitude.
 #: weak_floor = -90 dBm; step = floor((rssi + 90) / 10). Tailwind palette.
+#:
+#: Green starts at -60 dBm (step 3), just above the -67 dBm cutoff, so signals
+#: at/above cutoff render green. Orange (-70 to -60) sits just below cutoff.
+#: Red (-90 to -70) is weak signal. Tailwind palette.
 _STEP_COLORS = [
     (139, 0, 0),      # step 0: -90 to -80, dark red (weakest)
     (220, 38, 38),    # step 1: -80 to -70, red
-    (234, 88, 12),    # step 2: -70 to -60, dark orange
-    (245, 158, 11),   # step 3: -60 to -50, orange (amber)
-    (34, 197, 94),    # step 4: -50 to -40, green (emerald)
-    (74, 222, 128),   # step 5: -40 to -30, light green
-    (134, 239, 172),  # step 6: -30 to -20, brighter green
-    (209, 250, 229),  # step 7: -20 and above, very light green (strongest)
+    (234, 88, 12),    # step 2: -70 to -60, dark orange (just below cutoff)
+    (34, 197, 94),    # step 3: -60 to -50, green (emerald) — at/above cutoff
+    (74, 222, 128),   # step 4: -50 to -40, light green
+    (134, 239, 172),  # step 5: -40 to -30, brighter green
+    (209, 250, 229),  # step 6: -30 to -20, very light green
+    (240, 253, 244),  # step 7: -20 and above, near-white green (strongest)
 ]
 _STEP_COLORS_ARR = np.array(_STEP_COLORS, dtype=np.float32)
 

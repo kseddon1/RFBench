@@ -533,11 +533,11 @@ def test_heatmap_colormap_stepped_10dbm():
     assert bgra(0) == (139, 0, 0, 153)      # -90: step 0, dark red (weakest)
     assert bgra(1) == (220, 38, 38, 153)    # -80: step 1, red
     assert bgra(2) == (234, 88, 12, 153)    # -70: step 2, dark orange
-    assert bgra(3) == (245, 158, 11, 153)   # -60: step 3, orange (amber)
-    assert bgra(4) == (34, 197, 94, 153)    # -50: step 4, green (emerald)
-    assert bgra(5) == (74, 222, 128, 153)   # -40: step 5, light green
-    assert bgra(6) == (134, 239, 172, 153)  # -30: step 6, brighter green
-    assert bgra(7) == (209, 250, 229, 153)  # -20: step 7, very light green
+    assert bgra(3) == (34, 197, 94, 153)    # -60: step 3, green (at/above cutoff)
+    assert bgra(4) == (74, 222, 128, 153)   # -50: step 4, light green
+    assert bgra(5) == (134, 239, 172, 153)  # -40: step 5, brighter green
+    assert bgra(6) == (209, 250, 229, 153)  # -30: step 6, very light green
+    assert bgra(7) == (240, 253, 244, 153)  # -20: step 7, near-white green
 
 
 def test_heatmap_colormap_clamps_below_weak_floor():
@@ -556,6 +556,24 @@ def test_heatmap_colormap_clamps_below_weak_floor():
 
     assert bgra(0) == (139, 0, 0, 153)  # -95 clamps to step 0
     assert bgra(1) == (139, 0, 0, 153)  # -100 clamps to step 0
+
+
+def test_heatmap_colormap_negative53_is_green():
+    """User report: -53 dBm rendered orange instead of green. With green now
+    starting at -60 dBm (step 3), -53 dBm renders green as expected."""
+    win = MainWindow(project=make_project())
+    cv = win.canvas
+    cv.set_signal_mask(-100, 0)
+    tensor = np.array([[[-53.0]]])  # -53 dBm, above -67 cutoff
+    cv.render_heatmap(tensor)
+    b = cv._heatmap_bytes
+    assert b is not None
+
+    def bgra(y: int) -> tuple:
+        row = b[y * 4:y * 4 + 4]
+        return (row[2], row[1], row[0], row[3])
+
+    assert bgra(0) == (34, 197, 94, 153)  # -53 → step 3 → green
 
 
 def test_signal_and_cci_layer_toggles_are_independent():
