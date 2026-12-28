@@ -579,13 +579,16 @@ def test_heatmap_colormap_negative53_is_green():
 def test_signal_and_cci_layer_toggles_are_independent():
     """Goal exit criterion: the Signal checkbox drives the heatmap layer and
     the CCI checkbox drives the cci layer; they are independent view state
-    and never queue an RF recompute."""
+    and never queue an RF recompute. Signal is on by default; CCI is off by
+    default."""
     win = MainWindow(project=make_project())
     win.flush_dirty()
     pending_before = win.dispatcher.tensor_pending
+    assert win.canvas.layer_visible("heatmap") is True  # Signal on by default
+    assert win.canvas.layer_visible("cci") is False     # CCI off by default
     win.layer_checks["heatmap"].setChecked(False)
     assert win.canvas.layer_visible("heatmap") is False
-    assert win.canvas.layer_visible("cci") is True  # CCI unaffected
+    assert win.canvas.layer_visible("cci") is False  # CCI unaffected (still off)
     win.layer_checks["heatmap"].setChecked(True)
     win.layer_checks["cci"].setChecked(False)
     assert win.canvas.layer_visible("cci") is False

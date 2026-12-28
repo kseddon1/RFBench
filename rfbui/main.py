@@ -218,7 +218,11 @@ class MainWindow(QMainWindow):
         layer_widget = QWidget(layer_dock)
         layer_layout = QVBoxLayout(layer_widget)
         self.layer_checks: dict[str, QCheckBox] = {}
+        # heatmap (Signal) and cci checkboxes live on the Signal Strength tab,
+        # not here — see _build_signal_dock.
         for layer in LAYERS:
+            if layer in ("heatmap", "cci"):
+                continue
             box = QCheckBox(LAYER_LABELS[layer], layer_widget)
             box.setObjectName(f"layer_{layer}")
             box.setChecked(True)
@@ -554,11 +558,27 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ layers
 
     def _sync_layer_checks(self) -> None:
-        """Mirror the floor's stored layer_visibility into the checkboxes."""
+        """Mirror the floor's stored layer_visibility into the checkboxes.
+
+        Signal (heatmap) is on by default; CCI is off by default. When a layer
+        has no stored visibility yet, apply its desired default and store it so
+        the state persists across floor switches.
+        """
         floor = self.canvas.floor
+        # Desired defaults for layers whose checkboxes live on the Signal tab.
+        defaults = {"heatmap": True, "cci": False}
         for layer, box in self.layer_checks.items():
             box.blockSignals(True)
-            box.setChecked(True if floor is None else self.canvas.layer_visible(layer))
+            if floor is None:
+                checked = defaults.get(layer, True)
+            else:
+                stored = floor.view_state.layer_visibility.get(layer)
+                if stored is None:
+                    checked = defaults.get(layer, True)
+                    self.canvas.set_layer_visible(layer, checked)
+                else:
+                    checked = bool(stored)
+            box.setChecked(checked)
             box.blockSignals(False)
 
     # ------------------------------------------------- v1.5 signal strength tab
@@ -574,6 +594,21 @@ class MainWindow(QMainWindow):
         dock.setObjectName("signal_dock")
         widget = QWidget(dock)
         layout = QVBoxLayout(widget)
+
+        # --- layer filter checkboxes for Signal / CCI (moved from Layers tab) ---
+        # Signal is on by default; CCI is off by default.
+        for layer, default_on in (("heatmap", True), ("cci", False)):
+            box = QCheckBox(LAYER_LABELS[layer], widget)
+            box.setObjectName(f"layer_{layer}")
+            box.setChecked(default_on)
+            box.toggled.connect(
+                lambda checked, name=layer: self.canvas.set_layer_visible(
+                    name, bool(checked)
+                )
+            )
+            layout.addWidget(box)
+            self.layer_checks[layer] = box
+        layout.addSpacing(8)
 
         layout.addWidget(QLabel("Min dBm (hide weaker):"))
         self.signal_min_slider = QSlider(Qt.Orientation.Horizontal, widget)
