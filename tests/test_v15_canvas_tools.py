@@ -48,7 +48,7 @@ def _qt():
     """Bind Qt symbols at RUN time (pattern of tests/test_ui_tools.py)."""
     global Qt, QApplication, QEvent, QPoint, QPointF, QContextMenuEvent, QUndoStack
     global CanvasView, Tool, DirtyDispatcher, MainWindow
-    global QGraphicsEllipseItem, QGraphicsSimpleTextItem
+    global QGraphicsEllipseItem, QGraphicsSimpleTextItem, QMessageBox
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import (QEvent as _Ev, QPoint as _QP,
                              QPointF as _QPF, Qt as _Qt)
@@ -56,7 +56,8 @@ def _qt():
                              QUndoStack as _QS)
     from PyQt6.QtWidgets import (QApplication as _QA,
                                  QGraphicsEllipseItem as _GE,
-                                 QGraphicsSimpleTextItem as _GT)
+                                 QGraphicsSimpleTextItem as _GT,
+                                 QMessageBox as _QMB)
     from rfbui.canvas import CanvasView as _CV, Tool as _T
     from rfbui.dispatcher import DirtyDispatcher as _DD
     from rfbui.main import MainWindow as _MW
@@ -66,7 +67,7 @@ def _qt():
     QContextMenuEvent, QUndoStack = _QCE, _QS
     CanvasView, Tool, DirtyDispatcher, MainWindow = _CV, _T, _DD, _MW
     QGraphicsEllipseItem, QGraphicsSimpleTextItem = _GE, _GT
-    QColor = _QC
+    QColor, QMessageBox = _QC, _QMB
     yield
 
 
@@ -327,6 +328,43 @@ def test_snapshot_rows_returns_empty_without_enabled_aps():
     cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
     cv.set_floor(make_floor())
     assert cv._snapshot_rows(QPointF(10.0, 10.0)) == []
+
+
+def test_empty_floor_right_click_offers_coverage_snapshot():
+    """Right-clicking empty floor (no entity under the cursor) offers a
+    "Coverage Snapshot…" context-menu item."""
+    cv = make_canvas()
+    # (10, 60) ft is clear of the fixture wall (y=0) and obstacle (50, 50).
+    ev = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(10, 60),
+                           QPoint(10, 60))
+    cv.contextMenuEvent(ev)
+    menu = cv._last_context_menu
+    assert menu is not None
+    assert [a.text() for a in menu.actions()] == ["Coverage Snapshot…"]
+    menu.close()
+
+
+def test_show_coverage_snapshot_compute_failure_shows_message(monkeypatch):
+    """When compute_signal fails but enabled APs exist, show an info message
+    rather than an empty table."""
+    floor = make_floor(fpp=0.25)
+    common = dict(enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
+                  pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
+                  band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
+                  spatial_streams=2, guard_interval_us=800)
+    floor.aps = [APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0,
+                          **common)]
+    cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
+    cv.set_floor(floor)
+    cv.reset_view()
+    monkeypatch.setattr("rfbui.canvas.compute_signal",
+                        lambda floor: (_ for _ in ()).throw(ValueError("boom")))
+    shown: list = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        staticmethod(lambda *a, **k: shown.append(a)))
+    cv._show_coverage_snapshot(QPointF(10.0, 10.0))
+    assert shown, "expected QMessageBox.information to be shown"
+    assert "Coverage Snapshot" in str(shown[0])
 
 
 # ------------------------------------------------------------- SELECT / drag

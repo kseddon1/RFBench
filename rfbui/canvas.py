@@ -762,10 +762,14 @@ class CanvasView(QGraphicsView):
         gy, gx = grid_dims(floor)  # 1 ft cells
         j = min(max(int(round(px - 0.5)), 0), gx - 1)
         i = min(max(int(round(py - 0.5)), 0), gy - 1)
-        try:
-            tensor = compute_signal(floor)  # (grid_y, grid_x, num_radios)
-        except ValueError:
-            return []
+        # Reuse the already-computed heatmap tensor when it matches the current
+        # floor grid, avoiding a full RF recompute on every right-click.
+        tensor = self._heatmap_tensor
+        if tensor is None or tensor.shape != (gy, gx, len(enabled)):
+            try:
+                tensor = compute_signal(floor)  # (grid_y, grid_x, num_radios)
+            except ValueError:
+                return []
         per_ap = tensor[i, j, :]
         rows = []
         for k, ap in enumerate(enabled):
@@ -785,6 +789,10 @@ class CanvasView(QGraphicsView):
             if not enabled:
                 QMessageBox.information(self, "Coverage Snapshot",
                                         "No enabled APs on this floor.")
+            else:
+                QMessageBox.information(self, "Coverage Snapshot",
+                                        "Unable to compute coverage at this "
+                                        "location.")
             return
         px, py = float(point.x()), float(point.y())
         dlg = QDialog(self)
@@ -1568,8 +1576,9 @@ class CanvasView(QGraphicsView):
         marker.setBrush(QBrush(_AP_MARKER))
         marker.setPen(QPen(_AP_MARKER_PEN))
         bore = QGraphicsLineItem(0, 0, 4.0, 0)
-        bore.setPen(QPen(QColor(30, 58, 138), 2))
-        bore.pen().setCosmetic(True)  # bore line stays constant size on screen
+        bore_pen = QPen(QColor(30, 58, 138), 2)
+        bore_pen.setCosmetic(True)  # pen() returns a copy, so set on the pen before assigning
+        bore.setPen(bore_pen)
         bore.setRotation(ap.rotation_deg)
         bore.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
         halo = QGraphicsRectItem()
