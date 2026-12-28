@@ -629,7 +629,7 @@ class MainWindow(QMainWindow):
             (74, 222, 128, "-50 to -40"),
             (134, 239, 172, "-40 to -30"),
             (209, 250, 229, "-30 to -20"),
-            (240, 253, 244, "≥ -20"),
+            (173, 216, 230, "≥ -20"),
         ]
         for r, g, b, label in steps:
             row = QHBoxLayout()

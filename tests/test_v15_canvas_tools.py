@@ -537,7 +537,7 @@ def test_heatmap_colormap_stepped_10dbm():
     assert bgra(4) == (74, 222, 128, 153)   # -50: step 4, light green
     assert bgra(5) == (134, 239, 172, 153)  # -40: step 5, brighter green
     assert bgra(6) == (209, 250, 229, 153)  # -30: step 6, very light green
-    assert bgra(7) == (240, 253, 244, 153)  # -20: step 7, near-white green
+    assert bgra(7) == (173, 216, 230, 153)  # -20: step 7, very light sky blue
 
 
 def test_heatmap_colormap_clamps_below_weak_floor():
