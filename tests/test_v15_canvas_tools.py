@@ -530,14 +530,14 @@ def test_heatmap_colormap_stepped_10dbm():
         return (row[2], row[1], row[0], row[3])
 
     # Each 10 dBm step -> a distinct shade within its hue family.
-    assert bgra(0) == (139, 0, 0, 38)      # -90: step 0, dark red (weakest)
-    assert bgra(1) == (220, 38, 38, 38)    # -80: step 1, red
-    assert bgra(2) == (234, 88, 12, 38)    # -70: step 2, dark orange
-    assert bgra(3) == (245, 158, 11, 38)   # -60: step 3, orange (amber)
-    assert bgra(4) == (34, 197, 94, 38)    # -50: step 4, green (emerald)
-    assert bgra(5) == (74, 222, 128, 38)   # -40: step 5, light green
-    assert bgra(6) == (134, 239, 172, 38)  # -30: step 6, brighter green
-    assert bgra(7) == (209, 250, 229, 38)  # -20: step 7, very light green
+    assert bgra(0) == (139, 0, 0, 153)      # -90: step 0, dark red (weakest)
+    assert bgra(1) == (220, 38, 38, 153)    # -80: step 1, red
+    assert bgra(2) == (234, 88, 12, 153)    # -70: step 2, dark orange
+    assert bgra(3) == (245, 158, 11, 153)   # -60: step 3, orange (amber)
+    assert bgra(4) == (34, 197, 94, 153)    # -50: step 4, green (emerald)
+    assert bgra(5) == (74, 222, 128, 153)   # -40: step 5, light green
+    assert bgra(6) == (134, 239, 172, 153)  # -30: step 6, brighter green
+    assert bgra(7) == (209, 250, 229, 153)  # -20: step 7, very light green
 
 
 def test_heatmap_colormap_clamps_below_weak_floor():
@@ -554,8 +554,8 @@ def test_heatmap_colormap_clamps_below_weak_floor():
         row = b[y * 4:y * 4 + 4]
         return (row[2], row[1], row[0], row[3])
 
-    assert bgra(0) == (139, 0, 0, 38)  # -95 clamps to step 0
-    assert bgra(1) == (139, 0, 0, 38)  # -100 clamps to step 0
+    assert bgra(0) == (139, 0, 0, 153)  # -95 clamps to step 0
+    assert bgra(1) == (139, 0, 0, 153)  # -100 clamps to step 0
 
 
 def test_signal_and_cci_layer_toggles_are_independent():

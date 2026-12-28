@@ -56,6 +56,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -601,11 +602,66 @@ class MainWindow(QMainWindow):
         self.recalculate_button.setObjectName("recalculate_button")
         self.recalculate_button.clicked.connect(self._on_recalculate)
         layout.addWidget(self.recalculate_button)
+
+        layout.addWidget(QLabel(""))  # separator
+        layout.addWidget(self._build_signal_legend())
+
         layout.addStretch(1)
 
         dock.setWidget(widget)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         return dock
+
+    def _build_signal_legend(self) -> QWidget:
+        """Color legend: signal strength zones + CCI gradient (user request)."""
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(6)
+
+        # --- Signal strength ---
+        layout.addWidget(QLabel("<b>Signal Strength (dBm)</b>"))
+        steps = [
+            (139, 0, 0, "≤ -90"),
+            (220, 38, 38, "-89 to -80"),
+            (234, 88, 12, "-79 to -70"),
+            (245, 158, 11, "-69 to -60"),
+            (34, 197, 94, "-59 to -50"),
+            (74, 222, 128, "-49 to -40"),
+            (134, 239, 172, "-39 to -30"),
+            (209, 250, 229, "≥ -29"),
+        ]
+        for r, g, b, label in steps:
+            row = QHBoxLayout()
+            swatch = QFrame()
+            swatch.setFixedSize(20, 16)
+            swatch.setStyleSheet(
+                f"QFrame {{ background-color: rgb({r},{g},{b}); border: 1px solid #555; }}"
+            )
+            row.addWidget(swatch)
+            row.addWidget(QLabel(label))
+            row.addStretch(1)
+            layout.addLayout(row)
+
+        # --- CCI ---
+        layout.addWidget(QLabel("<b>Co-Channel Interference (CCI)</b>"))
+        cci_grad = QFrame()
+        cci_grad.setFixedHeight(14)
+        cci_grad.setStyleSheet(
+            "QFrame {"
+            "background: qlineargradient("
+            "x1:0, y1:0, x2:1, y2:0, "
+            "stop:0 #4a90e2, stop:0.5 #7b2cbf, stop:1 #a855f7);"
+            "border: 1px solid #555;"
+            "}"
+        )
+        cci_row = QHBoxLayout()
+        cci_row.addWidget(QLabel("Low"))
+        cci_row.addWidget(cci_grad, stretch=1)
+        cci_row.addWidget(QLabel("High"))
+        layout.addLayout(cci_row)
+
+        return widget
 
     @staticmethod
     def _fmt_dbm(value: int) -> str:

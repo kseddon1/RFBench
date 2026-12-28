@@ -194,7 +194,11 @@ HIT_TOLERANCE_PX: int = 8
 ZOOM_FACTOR: float = 1.25
 
 # Readability palette (spec §6): desaturated translucent fills ~12-18% alpha.
-_FILL_ALPHA = int(round(0.15 * 255))  # ~15%
+_FILL_ALPHA = int(round(0.15 * 255))  # ~15% (zones/obstacles only)
+# Heatmap cells are drawn over the floor plan, so they need a much higher
+# alpha to stay distinguishable per 10 dBm step. ~60% keeps the floor plan
+# faintly visible while red/orange/green steps are clearly different.
+_HEATMAP_ALPHA = int(round(0.60 * 255))  # ~60%
 _ZONE_FILL = QColor(100, 116, 139, _FILL_ALPHA)  # slate, desaturated
 _OBSTACLE_FILL = QColor(148, 163, 184, _FILL_ALPHA)
 #: v1.5 goal §1: walls are teal #0F766E, 2 px solid (replaces slate).
@@ -1815,7 +1819,7 @@ class CanvasView(QGraphicsView):
         arr[..., 0] = ramp[..., 2]  # B
         arr[..., 1] = ramp[..., 1]  # G
         arr[..., 2] = ramp[..., 0]  # R
-        arr[..., 3] = np.where(hidden, 0, _FILL_ALPHA)
+        arr[..., 3] = np.where(hidden, 0, _HEATMAP_ALPHA)
         self._heatmap_bytes = arr.tobytes()
         image = QImage(arr.tobytes(), gx, gy, QImage.Format.Format_ARGB32)
         pixmap = QPixmap.fromImage(image)
