@@ -13,6 +13,7 @@ in the same process). Qt symbols are bound at RUN time by the autouse fixture
 
 import os
 
+import numpy as np
 import pytest
 
 from rfbengine.floor import (
@@ -392,3 +393,61 @@ def test_cci_layer_toggle_is_view_state_only():
     win.layer_checks["cci"].setChecked(True)
     assert win.canvas.layer_visible("cci") is True
     assert win.dispatcher.tensor_pending == pending_before
+
+
+def test_heatmap_colormap_green_orange_red():
+    """User request 2026-12-28 (goal §5.4): strong -> green, mid -> orange,
+    weak (at cutoff) -> red; below-cutoff cells slate grey-out."""
+    win = MainWindow(project=make_project())
+    cv = win.canvas
+    cv.set_signal_mask(-100, 0)  # open window: no cell is mask-hidden
+    cutoff = cv.min_rssi_dbm  # -67
+    tensor = np.array([[[cutoff]], [[cutoff + 20.0]], [[cutoff + 40.0]],
+                       [[cutoff - 10.0]]])  # (grid_y, grid_x, radios)
+    cv.render_heatmap(tensor)
+    b = cv._heatmap_bytes
+    assert b is not None
+
+    def bgra(y: int) -> tuple:
+        """Row ``y`` of the BGRA byte buffer as an (R, G, B, A) tuple."""
+        row = b[y * 4:y * 4 + 4]
+        return (row[2], row[1], row[0], row[3])
+
+    assert bgra(0) == (220, 38, 38, 38)    # at cutoff -> red
+    assert bgra(1) == (249, 115, 22, 38)   # mid -> orange
+    assert bgra(2) == (22, 163, 74, 38)    # strong -> green
+    assert bgra(3) == (71, 85, 105, 30)    # below cutoff -> slate grey-out
+
+
+def test_signal_and_cci_layer_toggles_are_independent():
+    """Goal exit criterion: the Signal checkbox drives the heatmap layer and
+    the CCI checkbox drives the cci layer; they are independent view state
+    and never queue an RF recompute."""
+    win = MainWindow(project=make_project())
+    win.flush_dirty()
+    pending_before = win.dispatcher.tensor_pending
+    win.layer_checks["heatmap"].setChecked(False)
+    assert win.canvas.layer_visible("heatmap") is False
+    assert win.canvas.layer_visible("cci") is True  # CCI unaffected
+    win.layer_checks["heatmap"].setChecked(True)
+    win.layer_checks["cci"].setChecked(False)
+    assert win.canvas.layer_visible("cci") is False
+    assert win.canvas.layer_visible("heatmap") is True  # Signal unaffected
+    assert win.dispatcher.tensor_pending == pending_before
+
+
+def test_recalculate_recomputes_signal_and_cci(monkeypatch):
+    """Goal exit criterion: Re-calculate forces BOTH the signal tensor and
+    the CCI score to be recomputed (not merely re-rendered)."""
+    sig: list = []
+    cci: list = []
+    monkeypatch.setattr("rfbui.main.compute_signal",
+                        lambda floor: (sig.append(1), np.zeros((2, 2, 1)))[1])
+    monkeypatch.setattr("rfbui.main.compute_cci",
+                        lambda floor, min_rssi_dbm=None:
+                        (cci.append(1), np.zeros((2, 2)))[1])
+    win = MainWindow(project=make_project())
+    win.recalculate_button.click()
+    assert len(sig) == 1 and len(cci) == 1
+    win.recalculate_button.click()
+    assert len(sig) == 2 and len(cci) == 2

@@ -237,7 +237,14 @@ def test_locked_floor_rejects_recalibration_clicks():
 
 def test_post_lock_view_ops_do_not_shift_stored_coords():
     """Acceptance #7: after calibration, zoom/pan/drag view ops cannot change
-    stored calibration or AP coordinates."""
+    stored calibration or AP coordinates.
+
+    Recalibration semantics (user-reported bug, 2026-12-28): apply_calibration
+    rescales stored foot geometry by fpp_new/fpp_old so every entity stays
+    anchored to the same floor-plan image feature — the AP moves 37.5 -> 56.25
+    ft here (ratio 0.375/0.25 = 1.5) BY DESIGN. The view ops below must not
+    shift the stored coordinates any further (the original acceptance intent).
+    """
     floor = make_floor(fpp=0.25)
     floor.aps.append(make_ap("ap-1", x_ft=37.5, y_ft=42.25))
     cv = make_canvas(floor=floor)
@@ -257,8 +264,76 @@ def test_post_lock_view_ops_do_not_shift_stored_coords():
     assert geometry_snapshot(floor) == before
     assert floor.calibration.feet_per_pixel == pytest.approx(0.375)
     assert floor.view_state.floor_lock is True
-    assert cv.floor.aps[0].x_ft == pytest.approx(37.5)
-    assert cv.floor.aps[0].y_ft == pytest.approx(42.25)
+    # stored geometry rescaled by the fpp ratio (anchored to image features)
+    assert cv.floor.aps[0].x_ft == pytest.approx(56.25)   # 37.5 * 1.5
+    assert cv.floor.aps[0].y_ft == pytest.approx(63.375)  # 42.25 * 1.5
+
+
+def test_recalibration_rescales_stored_geometry_by_ratio():
+    """Recalibration semantics (user-reported bug, 2026-12-28): every stored
+    foot coordinate is rescaled by fpp_new/fpp_old, so each entity's
+    image-pixel anchor (x_ft / fpp) is invariant — entities stay glued to the
+    same floor-plan features instead of drifting when the scale is corrected.
+    """
+    floor = make_floor(fpp=0.25)
+    floor.walls.append(Wall(id="w-1", points_ft=[[0.0, 0.0], [40.0, 0.0],
+                                                 [40.0, 30.0]],
+                            material_id="drywall", snap="0/45/90"))
+    floor.obstacles.append(Obstacle(
+        id="ob-1", type="rack", x_ft=20.0, y_ft=10.0, width_ft=8.0,
+        height_ft=4.0, rotation_deg=0.0, material_id=None,
+        blocks_ap_placement=True,
+    ))
+    floor.ceiling_zones.append(CeilingZone(
+        id="cz-1", polygon_ft=[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
+        ceiling_height_ft=10.0, z_order=0,
+    ))
+    floor.aps.append(make_ap("ap-1", x_ft=37.5, y_ft=42.25))
+    cv = make_canvas(floor=floor)
+    anchor_before = floor.aps[0].x_ft / floor.calibration.feet_per_pixel
+    cv.apply_calibration(0.375)  # ratio 1.5
+    assert floor.calibration.feet_per_pixel == pytest.approx(0.375)
+    # walls / obstacles / zones / APs all scale by exactly the ratio
+    assert floor.walls[0].points_ft[1] == [pytest.approx(60.0),
+                                           pytest.approx(0.0)]
+    assert floor.walls[0].points_ft[2][0] == pytest.approx(60.0)
+    assert floor.walls[0].points_ft[2][1] == pytest.approx(45.0)
+    assert floor.obstacles[0].x_ft == pytest.approx(30.0)
+    assert floor.obstacles[0].y_ft == pytest.approx(15.0)
+    assert floor.obstacles[0].width_ft == pytest.approx(12.0)
+    assert floor.obstacles[0].height_ft == pytest.approx(6.0)
+    assert floor.ceiling_zones[0].polygon_ft[1][0] == pytest.approx(15.0)
+    assert floor.ceiling_zones[0].polygon_ft[2][1] == pytest.approx(15.0)
+    assert floor.aps[0].x_ft == pytest.approx(56.25)
+    assert floor.aps[0].y_ft == pytest.approx(63.375)
+    # the whole point: the image-pixel anchor is invariant
+    assert floor.aps[0].x_ft / floor.calibration.feet_per_pixel == \
+        pytest.approx(anchor_before)
+
+
+def test_recalibration_keeps_on_screen_footprint():
+    """Calibration must not visually shrink/grow the floor plan: the scene
+    extent and the GEOMETRIC extent of walls / AP dots are invariant in
+    pixels across apply_calibration (geometry rescales by the ratio while
+    the view transform compensates). Pen strokes follow the view scale
+    exactly as they do for wheel zoom — pre-existing scene behavior."""
+    floor = make_floor(fpp=0.25)
+    floor.walls.append(Wall(id="w-1", points_ft=[[0.0, 0.0], [40.0, 0.0]],
+                            material_id="drywall", snap="0/45/90"))
+    floor.aps.append(make_ap("ap-1", x_ft=10.0, y_ft=10.0))
+    cv = make_canvas(floor=floor)
+    scale0 = cv.transform().m11()
+    extent_px0 = cv.sceneRect().width() * scale0
+    wall_px0 = cv._items["w-1"][0].path().boundingRect().width() * scale0
+    marker_px0 = cv._items["ap-1"][1].rect().width() * scale0
+    cv.apply_calibration(0.375)  # ratio 1.5, view compensated by 1/1.5
+    scale1 = cv.transform().m11()
+    assert scale1 == pytest.approx(scale0 / 1.5)
+    assert cv.sceneRect().width() * scale1 == pytest.approx(extent_px0)
+    assert cv._items["w-1"][0].path().boundingRect().width() * scale1 == \
+        pytest.approx(wall_px0)
+    assert cv._items["ap-1"][1].rect().width() * scale1 == \
+        pytest.approx(marker_px0)
 
 
 # ----------------------------------------------------------------- layer toggles

@@ -62,7 +62,7 @@ v1.5 additions (goal RFBench_Canvas_Tools_GOAL.md)
   editors push undoable ``EntityPropertyCommand``s.
 * ``entities_changed`` is emitted on every entity add/remove and property
   edit; ``selection_changed`` on every selection change.
-* The heatmap colormap is green(strong)->yellow->red(weak); a display-only
+* The heatmap colormap is green(strong)->orange->red(weak); a display-only
   signal-strength mask (``set_signal_mask``) hides out-of-range cells WITHOUT
   touching the RF dispatcher, and a separate CCI layer renders
   ``rfbengine.propagation.compute_cci`` output.
@@ -84,8 +84,10 @@ from PyQt6.QtGui import (
     QFont,
     QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
+    QPolygonF,
     QTransform,
     QUndoCommand,
 )
@@ -200,10 +202,11 @@ _SLATE_GREYOUT = QColor(71, 85, 105)
 
 _WALL_SNAP_MODE = "0/45/90"
 
-#: v1.5 signal-strength colormap: weak (at cutoff) -> red, mid -> yellow,
-#: strong -> green (goal §5.4). RGB triples, interpolated per cell.
+#: Signal-strength colormap (user request 2026-12-28): strong -> green,
+#: mid -> orange, weak (at cutoff) -> red (goal §5.4). RGB triples,
+#: interpolated per cell. Tailwind palette: green-600/orange-500/red-600.
 _RAMP_RED = np.array([220.0, 38.0, 38.0])
-_RAMP_YELLOW = np.array([234.0, 179.0, 8.0])
+_RAMP_ORANGE = np.array([249.0, 115.0, 22.0])
 _RAMP_GREEN = np.array([22.0, 163.0, 74.0])
 
 #: v1.5 CCI colormap: low contention -> light blue, high -> deep violet.
@@ -579,6 +582,7 @@ class CanvasView(QGraphicsView):
         self._cum_scale = 1.0
         self.horizontalScrollBar().setValue(0)
         self.verticalScrollBar().setValue(0)
+        self._rescale_ap_markers()
 
     def fit_to_floor(self) -> None:
         """Fit the whole calibrated floor extent into the viewport."""
@@ -589,6 +593,7 @@ class CanvasView(QGraphicsView):
         self.fitInView(rect.adjusted(-2, -2, 2, 2),
                        Qt.AspectRatioMode.KeepAspectRatio)
         self._cum_scale = self.transform().m11()
+        self._rescale_ap_markers()
 
     def wheelEvent(self, event) -> None:  # noqa: N802 (Qt naming)
         """Cursor-anchored wheel zoom (spec §7).
@@ -610,6 +615,7 @@ class CanvasView(QGraphicsView):
             event.accept()
             return
         self._zoom_anchored(factor, event.position())
+        self._rescale_ap_markers()  # AP dots stay ~6 px on screen at any zoom
         event.accept()
 
     def _zoom_anchored(self, factor: float, viewport_pos: QPointF) -> None:
@@ -829,22 +835,118 @@ class CanvasView(QGraphicsView):
         self.apply_calibration(known_ft / px_dist)
 
     def apply_calibration(self, feet_per_pixel: float) -> None:
-        """Set the floor scale + lock it (spec §7 floor_lock)."""
+        """Set the floor scale + lock it (spec §7 floor_lock).
+
+        Recalibration semantics (user-reported bug, 2026-12-28): the stored
+        planar geometry (wall points, obstacle footprints, zone polygons, AP
+        positions) is rescaled by ``fpp_new / fpp_old`` so every entity stays
+        anchored to the same floor-plan image feature, and the view transform
+        is compensated so the floor plan's ON-SCREEN size never changes.
+        Calibration is a scale-metadata operation: it must not visually shrink
+        or grow the imported floor plan.
+        """
         if self._floor is None or not (feet_per_pixel > 0):
             return
-        self._floor.calibration.feet_per_pixel = feet_per_pixel
-        self._floor.view_state.floor_lock = True
-        # Geometry is stored in feet and stays valid; only the image scale,
-        # scene extent and view transform change.
         cal = self._floor.calibration
+        fpp_old = cal.feet_per_pixel
+        ratio = feet_per_pixel / fpp_old if fpp_old > 0 else 1.0
+        if ratio != 1.0:
+            self._rescale_floor_geometry(ratio)
+        cal.feet_per_pixel = feet_per_pixel
+        self._floor.view_state.floor_lock = True
+        # Scene extent follows the new scale; the view transform is
+        # compensated below so the floor plan's on-screen size never changes.
         self._scene.setSceneRect(0, 0, cal.width_px * cal.feet_per_pixel,
                                  cal.height_px * cal.feet_per_pixel)
         self._rescale_image_item()
+        if ratio != 1.0:
+            # Keep the floor plan's on-screen size: compensate the view scale
+            # by fpp_old / fpp_new, anchored at the viewport centre.
+            self._zoom_anchored(fpp_old / feet_per_pixel,
+                                QPointF(self.viewport().width() / 2.0,
+                                        self.viewport().height() / 2.0))
         self._rescale_ap_markers()
+        self._rescale_measure_annotations(ratio)
         self.calibration_changed.emit()
         self._mark_tensor()
         self.status_message.emit(
             f"calibrated: {feet_per_pixel:.6g} ft/px (floor locked)")
+
+    def _rescale_floor_geometry(self, ratio: float) -> None:
+        if self._floor is None or ratio == 1.0:
+            return
+        for wall in self._floor.walls:
+            wall.points_ft = [[x * ratio, y * ratio]
+                              for x, y in wall.points_ft]
+            self._refresh_wall_item(wall)
+        for ob in self._floor.obstacles:
+            ob.x_ft *= ratio
+            ob.y_ft *= ratio
+            ob.width_ft *= ratio
+            ob.height_ft *= ratio
+            self._refresh_obstacle_item(ob)
+        for zone in self._floor.ceiling_zones:
+            zone.polygon_ft = [[x * ratio, y * ratio]
+                               for x, y in zone.polygon_ft]
+            self._refresh_zone_item(zone)
+        for ap in self._floor.aps:
+            ap.x_ft *= ratio
+            ap.y_ft *= ratio
+            self._refresh_ap_items(ap)
+
+    def _rescale_measure_annotations(self, ratio: float) -> None:
+        """Scale committed MEASURE annotation geometry with the calibration.
+
+        Annotations are view artifacts (scene feet); after a recalibration they
+        must keep spanning the same two image features, so their endpoints and
+        labels scale by the same ratio — including the distance TEXT, which
+        must stay truthful under the new scale (stored-geometry rescale
+        semantics, see :meth:`apply_calibration`).
+        """
+        if ratio == 1.0:
+            return
+        ann = self._measure_annotations
+        for i in range(0, len(ann), 3):
+            line, halo, label = ann[i:i + 3]
+            ln = line.line()
+            line.setLine(ln.x1() * ratio, ln.y1() * ratio,
+                         ln.x2() * ratio, ln.y2() * ratio)
+            text = label.text()  # f"{dist:.1f} ft"
+            try:
+                value = float(text.split(" ", 1)[0])
+            except ValueError:
+                value = None
+            if value is not None:
+                label.setText(f"{value * ratio:.1f} ft")
+            label.setPos(label.pos().x() * ratio, label.pos().y() * ratio)
+            self._size_halo(halo, label)
+
+    def _refresh_wall_item(self, wall: Wall) -> None:
+        items = self._items.get(wall.id)
+        if items:
+            items[0].setPath(self._wall_path(wall))
+
+    def _refresh_obstacle_item(self, ob: Obstacle) -> None:
+        items = self._items.get(ob.id)
+        if items:
+            items[0].setRect(-ob.width_ft / 2.0, -ob.height_ft / 2.0,
+                             ob.width_ft, ob.height_ft)
+            items[0].setPos(ob.x_ft, ob.y_ft)
+
+    def _refresh_zone_item(self, zone: CeilingZone) -> None:
+        items = self._items.get(zone.id)
+        if items:
+            items[0].setPolygon(QPolygonF([QPointF(x, y)
+                                           for x, y in zone.polygon_ft]))
+
+    def _wall_path(self, wall: Wall) -> "QPainterPath":
+        path = QPainterPath()
+        pts = wall.points_ft
+        if pts:
+            path.moveTo(pts[0][0], pts[0][1])
+            for p in pts[1:]:
+                path.lineTo(p[0], p[1])
+        return path
 
     def _rescale_image_item(self) -> None:
         for item in self._layer_items["floor_image"]:
@@ -1237,7 +1339,7 @@ class CanvasView(QGraphicsView):
             marker = items[1]
             marker.prepareGeometryChange()
             marker.setRect(-r, -r, 2.0 * r, 2.0 * r)
-            self._position_ap_label(items[4], r)
+            self._position_ap_label(items[4], r, 2.0 / self._view_scale())
             self._size_halo(items[3], items[4])
 
     # ------------------------------------------------------------- scene items
@@ -1322,19 +1424,33 @@ class CanvasView(QGraphicsView):
         return item
 
     def _ap_marker_radius_ft(self) -> float:
-        """v1.5: AP dot radius in scene feet so the marker is ~6 px on screen.
+        """AP dot radius in scene feet: ALWAYS ~6 px on screen (v1.5 fix).
 
-        ``6 px * feet_per_pixel`` diameter, floored so the dot stays visible
-        on very dense calibrations; re-applied on calibration changes.
+        Screen-constant, NOT calibration-dependent: the old ``3 * fpp`` form
+        made the dot scale with the px->ft calibration (a dense calibration
+        ballooned it; the user reported "the AP was very large"). Radius is
+        ``3 / view_scale`` scene feet so the on-screen diameter is 6 px at
+        every zoom level and every calibration. Re-applied on calibration
+        changes AND view-scale changes (wheel zoom, fit, reset).
         """
-        fpp = self._floor.calibration.feet_per_pixel if self._floor else 1.0
-        return max(3.0 * fpp, 0.1)
+        scale = self.transform().m11()
+        return 3.0 / scale if scale > 0 else 3.0
+
+    def _view_scale(self) -> float:
+        """Current view magnification (px per scene foot), >= epsilon."""
+        scale = self.transform().m11()
+        return scale if scale > 0 else 1.0
 
     @staticmethod
-    def _position_ap_label(label: QGraphicsSimpleTextItem, r_ft: float) -> None:
-        """Center the AP name ABOVE the marker dot (v1.5 goal §4.4)."""
+    def _position_ap_label(label: QGraphicsSimpleTextItem, r_ft: float,
+                            gap_ft: float = 2.0) -> None:
+        """Center the AP name ABOVE the marker dot (v1.5 goal §4.4).
+
+        ``gap_ft`` is in scene feet; callers pass a screen-constant gap
+        (``2 / view_scale``) so the label stays glued to the dot at any zoom.
+        """
         br = label.boundingRect()
-        label.setPos(-br.width() / 2.0, -(r_ft + 2.0 + br.height()))
+        label.setPos(-br.width() / 2.0, -(r_ft + gap_ft + br.height()))
 
     def _make_ap_items(self, ap: APRecord) -> list[QGraphicsItem]:
         group = QGraphicsItemGroup()
@@ -1350,7 +1466,7 @@ class CanvasView(QGraphicsView):
         halo.setPen(QPen(Qt.PenStyle.NoPen))
         label = QGraphicsSimpleTextItem(ap.name or ap.id)
         label.setFont(QFont("Sans", 9))
-        self._position_ap_label(label, r)
+        self._position_ap_label(label, r, 2.0 / self._view_scale())
         group.addToGroup(marker)
         group.addToGroup(bore)
         group.addToGroup(halo)
@@ -1380,7 +1496,8 @@ class CanvasView(QGraphicsView):
         text = ap.name or ap.id
         if label.text() != text:
             label.setText(text)
-            self._position_ap_label(label, items[1].rect().height() / 2.0)
+            self._position_ap_label(label, items[1].rect().height() / 2.0,
+                                     2.0 / self._view_scale())
             self._size_halo(items[3], label)
         # keep the label upright: rotate halo/label compensation not needed since
         # only the bore line carries rotation
@@ -1544,7 +1661,7 @@ class CanvasView(QGraphicsView):
 
         Readability (spec §6 + v1.5 goal §5.4): cells below ``min_rssi_dbm``
         get a low-contrast slate grey-out; cells at/above the cutoff ramp
-        red (weak) -> yellow -> green (strong) with ~15% alpha. The
+        red (weak) -> orange (mid) -> green (strong) with ~15% alpha. The
         display-only signal-strength mask hides cells outside
         ``[mask_min_dbm, mask_max_dbm]`` WITHOUT touching the RF dispatcher.
         The tensor is stored so :meth:`set_signal_mask` can re-render it.
@@ -1563,12 +1680,13 @@ class CanvasView(QGraphicsView):
         span = max(40.0, cutoff + 40.0 - cutoff)
         arr = np.empty((gy, gx, 4), dtype=np.uint8)  # BGRA rows
         lo = np.clip((per_cell - cutoff) / span, 0.0, 1.0)
-        # v1.5 colormap: red (at cutoff) -> yellow (mid) -> green (strong).
+        # Colormap (user request 2026-12-28): red (at cutoff) -> orange
+        # (mid) -> green (strong); below-cutoff cells slate-grey (below).
         u = lo * 2.0
         ramp = np.where(
             (lo < 0.5)[..., None],
-            _RAMP_RED + (_RAMP_YELLOW - _RAMP_RED) * np.clip(u, 0.0, 1.0)[..., None],
-            _RAMP_YELLOW + (_RAMP_GREEN - _RAMP_YELLOW) * np.clip(u - 1.0, 0.0, 1.0)[..., None],
+            _RAMP_RED + (_RAMP_ORANGE - _RAMP_RED) * np.clip(u, 0.0, 1.0)[..., None],
+            _RAMP_ORANGE + (_RAMP_GREEN - _RAMP_ORANGE) * np.clip(u - 1.0, 0.0, 1.0)[..., None],
         )
         below = per_cell < cutoff
         # v1.5 display-only mask: hide cells outside [mask_min, mask_max].
