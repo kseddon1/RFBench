@@ -508,17 +508,18 @@ def test_cci_layer_toggle_is_view_state_only():
     assert win.dispatcher.tensor_pending == pending_before
 
 
-def test_heatmap_colormap_green_orange_red():
-    """User request 2026-12-28 (goal §5.4): strong (>= cutoff -67) -> green,
-    mid (weak floor -90 .. cutoff) -> orange, weak (<= weak floor) -> red.
-    No slate grey-out: below-cutoff cells are orange -> red."""
+def test_heatmap_colormap_stepped_10dbm():
+    """User request 2026-12-28: distinct shade per 10 dBm step within each
+    hue family — red (weak), orange (mid), green (strong). 10 dBm = 10x less
+    signal, so each step is an order of magnitude. weak_floor = -90 dBm."""
     win = MainWindow(project=make_project())
     cv = win.canvas
     cv.set_signal_mask(-100, 0)  # open window: no cell is mask-hidden
-    cutoff = cv.min_rssi_dbm  # -67
     weak_floor = -90.0
-    tensor = np.array([[[cutoff]], [[cutoff + 20.0]], [[cutoff + 40.0]],
-                       [[cutoff - 10.0]]])  # (grid_y, grid_x, radios)
+    # One cell per 10 dBm step: -90, -80, -70, -60, -50, -40, -30, -20
+    tensor = np.array(
+        [[[weak_floor + 10.0 * s]] for s in range(8)]  # shape (8, 1, 1)
+    )
     cv.render_heatmap(tensor)
     b = cv._heatmap_bytes
     assert b is not None
@@ -528,10 +529,33 @@ def test_heatmap_colormap_green_orange_red():
         row = b[y * 4:y * 4 + 4]
         return (row[2], row[1], row[0], row[3])
 
-    assert bgra(0) == (22, 163, 74, 38)    # at cutoff -> green
-    assert bgra(1) == (22, 163, 74, 38)    # strong -> green
-    assert bgra(2) == (22, 163, 74, 38)    # stronger -> green
-    assert bgra(3) == (219, 121, 28, 38)   # below cutoff -> orange (toward red)
+    # Each 10 dBm step -> a distinct shade within its hue family.
+    assert bgra(0) == (139, 0, 0, 38)      # -90: step 0, dark red (weakest)
+    assert bgra(1) == (220, 38, 38, 38)    # -80: step 1, red
+    assert bgra(2) == (234, 88, 12, 38)    # -70: step 2, dark orange
+    assert bgra(3) == (245, 158, 11, 38)   # -60: step 3, orange (amber)
+    assert bgra(4) == (34, 197, 94, 38)    # -50: step 4, green (emerald)
+    assert bgra(5) == (74, 222, 128, 38)   # -40: step 5, light green
+    assert bgra(6) == (134, 239, 172, 38)  # -30: step 6, brighter green
+    assert bgra(7) == (209, 250, 229, 38)  # -20: step 7, very light green
+
+
+def test_heatmap_colormap_clamps_below_weak_floor():
+    """Signals below weak_floor (-90) clamp to the darkest red shade."""
+    win = MainWindow(project=make_project())
+    cv = win.canvas
+    cv.set_signal_mask(-100, 0)
+    tensor = np.array([[[-95.0]], [[-100.0]]])  # below weak_floor
+    cv.render_heatmap(tensor)
+    b = cv._heatmap_bytes
+    assert b is not None
+
+    def bgra(y: int) -> tuple:
+        row = b[y * 4:y * 4 + 4]
+        return (row[2], row[1], row[0], row[3])
+
+    assert bgra(0) == (139, 0, 0, 38)  # -95 clamps to step 0
+    assert bgra(1) == (139, 0, 0, 38)  # -100 clamps to step 0
 
 
 def test_signal_and_cci_layer_toggles_are_independent():

@@ -215,12 +215,21 @@ _SLATE_GREYOUT = QColor(71, 85, 105)
 
 _WALL_SNAP_MODE = "0/45/90"
 
-#: Signal-strength colormap (user request 2026-12-28): strong -> green,
-#: mid -> orange, weak (at cutoff) -> red (goal §5.4). RGB triples,
-#: interpolated per cell. Tailwind palette: green-600/orange-500/red-600.
-_RAMP_RED = np.array([220.0, 38.0, 38.0])
-_RAMP_ORANGE = np.array([249.0, 115.0, 22.0])
-_RAMP_GREEN = np.array([22.0, 163.0, 74.0])
+#: Signal-strength colormap (user request 2026-12-28): a distinct shade per
+#: 10 dBm step within each hue family — red (weak), orange (mid), green
+#: (strong). 10 dBm = 10x less signal, so each step is an order of magnitude.
+#: weak_floor = -90 dBm; step = floor((rssi + 90) / 10). Tailwind palette.
+_STEP_COLORS = [
+    (139, 0, 0),      # step 0: -90 to -80, dark red (weakest)
+    (220, 38, 38),    # step 1: -80 to -70, red
+    (234, 88, 12),    # step 2: -70 to -60, dark orange
+    (245, 158, 11),   # step 3: -60 to -50, orange (amber)
+    (34, 197, 94),    # step 4: -50 to -40, green (emerald)
+    (74, 222, 128),   # step 5: -40 to -30, light green
+    (134, 239, 172),  # step 6: -30 to -20, brighter green
+    (209, 250, 229),  # step 7: -20 and above, very light green (strongest)
+]
+_STEP_COLORS_ARR = np.array(_STEP_COLORS, dtype=np.float32)
 
 #: v1.5 CCI colormap: low contention -> light blue, high -> deep violet.
 _CCI_LOW = np.array([147.0, 197.0, 253.0])
@@ -733,19 +742,14 @@ class CanvasView(QGraphicsView):
 
     @staticmethod
     def _rssi_color(rssi_dbm: float) -> QColor:
-        """Screen-constant RSSI colour matching the heatmap ramp:
-        strong (>= cutoff) -> green, mid -> orange, weak (<= -90) -> red."""
-        cutoff = -67.0
-        weak = -90.0
-        if rssi_dbm >= cutoff:
-            return QColor(22, 163, 74)  # green
-        if rssi_dbm <= weak:
-            return QColor(220, 38, 38)  # red
-        t = (rssi_dbm - weak) / (cutoff - weak)  # 0 (weak) .. 1 (cutoff)
-        r = 220 + (22 - 220) * t
-        g = 38 + (163 - 38) * t
-        b = 38 + (74 - 38) * t
-        return QColor(int(r), int(g), int(b))
+        """Screen-constant RSSI colour matching the stepped heatmap ramp:
+        each 10 dBm step gets a distinct shade within red (weak), orange
+        (mid), or green (strong)."""
+        weak_floor = -90.0
+        step = int((rssi_dbm - weak_floor) / 10.0)
+        step = max(0, min(step, len(_STEP_COLORS) - 1))
+        r, g, b = _STEP_COLORS[step]
+        return QColor(r, g, b)
 
     def _snapshot_rows(self, point) -> list:
         """Right-click snapshot computation: predicted RSSI from the nearest
@@ -1796,22 +1800,16 @@ class CanvasView(QGraphicsView):
         if tensor is None or tensor.ndim != 3 or tensor.size == 0:
             return
         self._heatmap_tensor = tensor  # kept for display-mask re-render
-        cutoff = self.min_rssi_dbm if min_rssi_dbm is None else min_rssi_dbm
         weak_floor = -90.0  # RSSI at/under this is "diminishing" -> red
         per_cell = tensor.max(axis=2)  # (grid_y, grid_x)
         gy, gx = per_cell.shape
-        span = max(1.0, cutoff - weak_floor)
         arr = np.empty((gy, gx, 4), dtype=np.uint8)  # BGRA rows
-        # Colormap (user request 2026-12-28): strong (>= cutoff) -> green,
-        # mid (weak_floor .. cutoff) -> orange, weak (<= weak_floor) -> red.
-        # Continuous ramp: weak_floor=red, mid=orange, cutoff and above=green.
-        lo = np.clip((per_cell - weak_floor) / span, 0.0, 1.0)
-        u = lo * 2.0
-        ramp = np.where(
-            (lo < 0.5)[..., None],
-            _RAMP_RED + (_RAMP_ORANGE - _RAMP_RED) * np.clip(u, 0.0, 1.0)[..., None],
-            _RAMP_ORANGE + (_RAMP_GREEN - _RAMP_ORANGE) * np.clip(u - 1.0, 0.0, 1.0)[..., None],
-        )
+        # Colormap (user request 2026-12-28): distinct shade per 10 dBm step
+        # within red (weak), orange (mid), green (strong). 10 dBm = 10x less
+        # signal, so each step is an order of magnitude.
+        step = np.floor((per_cell - weak_floor) / 10.0).astype(int)
+        step = np.clip(step, 0, len(_STEP_COLORS) - 1)
+        ramp = _STEP_COLORS_ARR[step]  # (gy, gx, 3) RGB
         # v1.5 display-only mask: hide cells outside [mask_min, mask_max].
         hidden = (per_cell < self.mask_min_dbm) | (per_cell > self.mask_max_dbm)
         arr[..., 0] = ramp[..., 2]  # B
