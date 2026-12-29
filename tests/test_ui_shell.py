@@ -17,8 +17,8 @@ Covered per the pinned M5 contract:
 - Import Floor-Plan Image sets the floor image and does NOT invoke dispatcher
   callbacks (count unchanged).
 - export_action opens a MODELESS ExportDialog with the project set;
-  OptimizationPanel is docked in the RIGHT area and engine_available reflects
-  the real engine.
+  AlgorithmOptimizationPanel is docked in the LEFT area and engine_available
+  reflects the real engine (v1.6: replaces the v1.5 VLM panel).
 """
 
 import os
@@ -32,7 +32,7 @@ QDockWidget = None
 MainWindow = None
 Tool = None
 DirtyDispatcher = None
-OptimizationPanel = None
+AlgorithmOptimizationPanel = None
 QAction = None
 main_module = None  # rfbui.main — target for picker-helper monkeypatching
 
@@ -41,7 +41,7 @@ main_module = None  # rfbui.main — target for picker-helper monkeypatching
 def _qt():
     """Bind Qt + rfbui names into this module at runtime."""
     global Qt, QApplication, QDockWidget, MainWindow, Tool
-    global DirtyDispatcher, OptimizationPanel, QAction, main_module
+    global DirtyDispatcher, AlgorithmOptimizationPanel, QAction, main_module
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import Qt as _Qt
     from PyQt6.QtGui import QAction as _QA2
@@ -50,13 +50,13 @@ def _qt():
     from rfbui.canvas import Tool as _T
     from rfbui.dispatcher import DirtyDispatcher as _DD
     from rfbui.main import MainWindow as _MW
-    from rfbui.vlm_panel import OptimizationPanel as _OP
+    from rfbui.algo_panel import AlgorithmOptimizationPanel as _OP
     import rfbui.main as _mm
 
     app = _QA.instance() or _QA([])
     Qt, QApplication, QDockWidget = _Qt, _QA, _QDW
     MainWindow, Tool = _MW, _T
-    DirtyDispatcher, OptimizationPanel = _DD, _OP
+    DirtyDispatcher, AlgorithmOptimizationPanel = _DD, _OP
     QAction, main_module = _QA2, _mm
     yield
 
@@ -359,9 +359,9 @@ def test_export_action_opens_modeless_dialog_with_project():
     win.close()
 
 
-def test_vlm_panel_docked_left_and_tracks_floor_switch():
-    """v1.5 goal §6: ALL docks live in the LEFT area, tabified as one
-    sidebar: Layers / APs / VLM / Signal Strength."""
+def test_algo_panel_docked_left_and_tracks_floor_switch():
+    """v1.6 goal §5: ALL docks live in the LEFT area, tabified as one
+    sidebar: Layers / APs / Algorithm Optimization / Signal Strength."""
     from rfbengine.floor import ProjectDesign
 
     f1, f2 = make_floor("f1", "Floor 1"), make_floor("f2", "Floor 2")
@@ -369,16 +369,16 @@ def test_vlm_panel_docked_left_and_tracks_floor_switch():
     win.show()
     QApplication.instance().processEvents()
 
-    panel = win.vlm_panel
-    assert isinstance(panel, OptimizationPanel)
+    panel = win.algo_panel
+    assert isinstance(panel, AlgorithmOptimizationPanel)
     assert isinstance(panel, QDockWidget)
     assert win.dockWidgetArea(panel) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.ap_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.signal_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.findChild(QDockWidget, "layers_dock")) == \
         Qt.DockWidgetArea.LeftDockWidgetArea
-    # engine_available reflects the real engine module (rfbengine.optimizer)
-    import rfbengine.optimizer  # noqa: F401
+    # engine_available reflects the real engine module (rfbengine.algo_opt)
+    import rfbengine.algo_opt  # noqa: F401
 
     assert panel.engine_available is True
     assert panel._floor is f1

@@ -453,3 +453,35 @@ Full detail, ranking, and ITU validation in `MATH_AUDIT_2026-12-28.md`:
 - Seidel & Rappaport, IEEE TAP 40(2) 1992 — indoor path-loss exponents.
 - ITU-R HDB-44 / KIT wave-propagation notes — Fresnel zones, knife-edge
   diffraction.
+
+---
+
+## 16. v1.6 algorithmic optimizer energy (algo_opt.py)
+
+The v1.6 optimizer minimizes the goal §1 energy over AP location + channel
+(k and tx power fixed):
+
+```
+E = lam_cov * Σ_g w_g * max(0, tau_dbm - R_i*_g)^2      (coverage deficit)
+  + lam_cci * Σ_g w_g * max(0, tau_sinr - SINR_g)^2     (interference deficit)
+```
+
+- `R_i,g` = `propagation.compute_signal` RSSI (dBm) — the pinned model,
+  untouched (golden snapshot unchanged).
+- `i*_g = argmax_i R_i,g` — best AP per cell; only that AP's power counts as
+  serving power at cell g.
+- `tau_dbm` = `metrics.min_rssi_dbm` (default −67 dBm); `tau_sinr` =
+  `algo_optimizer.sinr_floor_db` (default 15 dB); `lam_cov`/`lam_cci` default
+  1.0; `w_g` = per-cell traffic weight, uniform 1.0 unless the config hook
+  `algo_optimizer.cell_weights` supplies an exact-length list.
+- **SINR adapter** (minimal, per goal §7): `P_serving = 10^(R_i*_g/10)` mW;
+  interference `I_g = Σ_{j≠i*_g} overlap_fraction(ch_i*, ch_j) * P_j,g` using
+  the pinned catalog spectral overlap (1.0 co-channel same width, fractional
+  partial, 0.0 disjoint); `SINR_g = 10*log10(P_serving / (I_g + noise_mw))`
+  with `noise_mw` (default 1e-10 mW) keeping the denominator non-zero at cell
+  edge. No new channel data is invented.
+- Magnitude note: E is the unnormalized cell sum, so it scales with floor area
+  and deficit size; with pinned `t0 = 5.0`, uphill proposals with
+  `dE > ~700*T` are rejected outright (exp underflow guard), i.e. SA behaves
+  as stochastic descent on a typical floor. `t0`/`cooling` are config-tunable
+  for larger floors. See the algo_opt.py module docstring.

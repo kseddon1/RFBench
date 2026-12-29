@@ -513,7 +513,7 @@ def test_zone_property_edit_never_dirties_tensor():
 def test_left_sidebar_holds_all_four_docks():
     from PyQt6.QtCore import Qt
     win = MainWindow(project=make_project())
-    for dock in (win.ap_dock, win.signal_dock, win.vlm_panel):
+    for dock in (win.ap_dock, win.signal_dock, win.algo_panel):
         assert win.dockWidgetArea(dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert "cci" in win.layer_checks
     assert "signal" not in win.layer_checks or True  # layers are LAYERS keys

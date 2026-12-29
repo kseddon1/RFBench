@@ -75,7 +75,7 @@ from rfbui.apmodel import APTableModel
 from rfbui.canvas import LAYERS, LAYER_LABELS, CanvasView, Tool
 from rfbui.dispatcher import DirtyDispatcher
 from rfbui.export_dialog import ExportDialog
-from rfbui.vlm_panel import OptimizationPanel
+from rfbui.algo_panel import AlgorithmOptimizationPanel
 
 __all__ = [
     "MainWindow",
@@ -255,22 +255,23 @@ class MainWindow(QMainWindow):
         # ---- M5: &File menu ----
         self._build_file_menu()
 
-        # ---- v1.5: VLM optimization panel + Signal Strength tab, all in the
-        # LEFT sidebar, tabified as one group: Layers / APs / VLM / Signal.
-        # Floor switch keeps the VLM panel in sync (its own revert/refresh path
-        # stays as built — no double refresh here). ----
-        self.vlm_panel = OptimizationPanel(
+        # ---- v1.6: algorithmic optimization panel + Signal Strength tab, all
+        # in the LEFT sidebar, tabified as one group: Layers / APs /
+        # Algorithm Optimization / Signal. Floor switch keeps the panel in
+        # sync (its own revert/refresh path stays as built — no double
+        # refresh here). ----
+        self.algo_panel = AlgorithmOptimizationPanel(
             parent=self,
             config_path=DEFAULT_CONFIG_PATH,
             canvas=self.canvas,
             recompute=self._on_tensor_dirty,
         )
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.vlm_panel)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.algo_panel)
         self.signal_dock = self._build_signal_dock()
-        # Tab order: Layers, APs, VLM, Signal Strength.
+        # Tab order: Layers, APs, Algorithm Optimization, Signal Strength.
         self.tabifyDockWidget(layer_dock, self.ap_dock)
-        self.tabifyDockWidget(self.ap_dock, self.vlm_panel)
-        self.tabifyDockWidget(self.vlm_panel, self.signal_dock)
+        self.tabifyDockWidget(self.ap_dock, self.algo_panel)
+        self.tabifyDockWidget(self.algo_panel, self.signal_dock)
 
         # ---- M5: modeless export dialog (not docked) ----
         self.export_dialog = ExportDialog(parent=self)
@@ -547,8 +548,8 @@ class MainWindow(QMainWindow):
         floor = self.current_floor if index >= 0 else None
         self.canvas.set_floor(floor)
         self.ap_model.set_floor(floor)
-        if hasattr(self, "vlm_panel"):
-            self.vlm_panel.set_floor(floor)
+        if hasattr(self, "algo_panel"):
+            self.algo_panel.set_floor(floor)
         self._sync_layer_checks()
         self._sync_unlock_action()
         self._set_status(

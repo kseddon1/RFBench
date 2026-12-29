@@ -15,6 +15,27 @@ optimizer:
   max_iterations: 20
   convergence_delta_pct: 0.1
 
+# v1.6: deterministic algorithmic optimizer (rfbengine/algo_opt.py —
+# simulated annealing + periodic graph-coloring channel repair). Replaces the
+# VLM tab; the vlm:/optimizer: sections above stay for backward compatibility
+# (rfbengine/vlm.py and rfbengine/optimizer.py remain importable, unwired).
+algo_optimizer:
+  lam_cov: 1.0
+  lam_cci: 1.0
+  sinr_floor_db: 15.0
+  noise_mw: 1.0e-10
+  t0: 5.0
+  cooling: 0.95
+  steps_per_temp: 50
+  t_min: 0.01
+  repair_every: 10
+  max_iterations: 200
+  seed: 42
+  # Optional per-cell traffic weights hook (goal v1.6 §1): a flat list whose
+  # length equals the grid cell count (ceil(width_px*fpp/cell) *
+  # ceil(height_px*fpp/cell)). Absent => uniform 1.0 weighting (v1.6 baseline).
+  # cell_weights: []
+
 # v1.5: default radio attributes for newly placed APs (canvas AP_PLACE tool).
 # The canvas merges these over its built-in defaults; absent keys fall back to
 # the v1.4 values (band 5, ch 36, 20 MHz, 20 dBm, height = floor default).

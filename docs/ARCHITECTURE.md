@@ -507,3 +507,74 @@ already exist and are tested; M5 is pure wiring + shell tests.
 - export_action opens the dialog with the project set; OptimizationPanel is
   docked and `engine_available` reflects config.yaml.
 - Existing baseline (437) stays green — run the full suite, paste the tail.
+
+---
+
+## v1.6 algorithmic optimization contracts (pinned 2026-12-29)
+
+Goal: `~/Projects/Goals/RFBench_Algorithmic_Optimization_GOAL.md` (v1.6).
+Replaces the VLM tab with a deterministic simulated-annealing optimizer.
+Fixed variables: AP count k and per-AP tx power. Decision variables: AP
+location (snapped to valid mount candidates) and channel (per band, from the
+pinned catalog). No Ollama, no LLM proposer, no PNG render in this path.
+
+### rfbengine/algo_opt.py (headless, Qt-free)
+
+```python
+class AnnealOptimizer:
+    def __init__(self, *, config_path="config.yaml", snapshot_dir=None, seed=42)
+    best_state_path -> Optional[str]      # property
+    best_energy -> Optional[float]         # property
+    def stop(self) -> None                 # cooperative cancellation
+    def run(self, floor: FloorDesign, max_iterations: Optional[int] = None) -> AnnealResult
+    def revert_to_best(self, floor: FloorDesign) -> FloorDesign
+```
+
+- `AnnealIteration` fields: iteration, energy_before, energy_after, applied,
+  reason, snapshot_path. `AnnealResult` fields: best_state_path, iterations
+  (tuple), energy_current, energy_best, converged, stopped_reason.
+- Energy (minimize): `E = lam_cov * Σ_g w_g * max(0, tau_dbm - R_i*_g)^2
+  + lam_cci * Σ_g w_g * max(0, tau_sinr - SINR_g)^2` with `i*_g = argmax_i
+  R_i,g`; see MATHEMATICS.md §16 for the SINR adapter.
+- Moves: location swap (one enabled AP → random candidate mount within
+  move_radius_ft cells), channel reassignment (one UNLOCKED AP → random
+  catalog channel for its band), DSATUR-style graph-coloring repair every
+  `repair_every` proposals (locations held fixed). Metropolis
+  `min(1, exp(-dE/T))`, geometric cooling `T *= cooling` per
+  `steps_per_temp` proposals. Stops at t_min (converged), max_iterations,
+  cooperative stop(), or no_proposals_possible (all channels locked and no
+  candidates — impossible on a real floor).
+- Config: `algo_optimizer` section of config.yaml (lam_cov, lam_cci,
+  sinr_floor_db, noise_mw, t0, cooling, steps_per_temp, t_min, repair_every,
+  max_iterations, seed, optional cell_weights hook). Missing/malformed config
+  → module defaults (never fatal). tau_dbm comes from `metrics.min_rssi_dbm`.
+- Determinism: `numpy.random.default_rng(seed)`; identical floor + config +
+  seed → bitwise-identical result (pinned by tests/test_algo_opt.py).
+- Snapshots: write-once `floor_NNNN.json` under snapshot_dir (None →
+  cwd-relative `exports/.best_state`), payload `{iteration, energy_before,
+  energy_after, applied, reason, before, after}`, `O_CREAT|O_EXCL`, never
+  overwritten. `run()` mutates the floor IN MEMORY only (APRecord identity
+  preserved); the bundle is never written until the user accepts.
+- Locked APs (`channel_source == "locked"`) never change channel; their
+  location may still move.
+
+### rfbui/algo_panel.py
+
+`AlgorithmOptimizationPanel(QDockWidget)`, window title "Algorithm
+Optimization". Controls: Run / Stop / Revert to best_state; iteration table
+columns `("iteration", "energy_before", "energy_after", "applied", "reason")`;
+SA-parameter config label (no model path). QThread worker `_LoopThread` runs
+`loop.run(floor, max_iterations)` off the GUI thread; queued signals
+(`run_finished`, `run_failed`, `state_reverted`, `status_message`).
+`set_floor`, `engine_available`, `last_result`, `running`. Graceful
+degradation: run disabled with tooltip when `rfbengine.algo_opt` is not
+importable (injected `loop_factory` re-enables).
+
+### main.py wiring (v1.6)
+
+`rfbui/main.py` imports `AlgorithmOptimizationPanel` (NOT OptimizationPanel);
+`self.algo_panel` docks in the LEFT area, tabified Layers / APs / Algorithm
+Optimization / Signal Strength; `_switch_floor` syncs `algo_panel.set_floor`.
+`rfbui/vlm_panel.py`, `rfbengine/vlm.py`, `rfbengine/optimizer.py` remain
+importable (backward compat; tests/test_ui_vlm_panel.py, test_optimizer.py,
+test_vlm.py stay green) but are unwired from the shell.

@@ -2,7 +2,9 @@
 
 Lightweight, high-performance desktop wireless design and predictive survey
 tool for **indoor** floor plans. Headless tensor-first RF engine (pure NumPy)
-separated from the PyQt6 UI and the local VLM auto-tuner.
+separated from the PyQt6 UI; AP placement + channel optimization is a
+deterministic simulated-annealing algorithm (v1.6 — replaces the former local
+VLM auto-tuner, whose modules remain importable for backward compatibility).
 
 - **Goal specification:** `docs/RFBench_goal_v1.4.md` (handoff edition v1.4)
 - **Module contracts:** `docs/ARCHITECTURE.md`
@@ -14,10 +16,10 @@ separated from the PyQt6 UI and the local VLM auto-tuner.
 ```
 RFBench/
 ├── rfbengine/      # headless RF engine — NO Qt, NO Ollama dependency
-├── rfbui/          # PyQt6 GUI (optional import: canvas, AP table, VLM panel,
-│                   #   export dialog)
+├── rfbui/          # PyQt6 GUI (optional import: canvas, AP table, algorithm
+│                   #   optimization panel, export dialog)
 ├── data/           # materials.json, antennas.json, channels.json
-├── config.yaml     # VLM models, grid resolution, RSSI cutoff, scoring weights
+├── config.yaml     # SA optimizer knobs, grid resolution, RSSI cutoff, scoring
 ├── tests/          # pytest; engine tests headless, UI tests QT_QPA_PLATFORM=offscreen
 └── docs/           # spec, architecture contracts, project plan
 ```
@@ -85,10 +87,13 @@ sudo apt-get install -y libpango-1.0-0 libpangocairo-1.0-0 \
    rectangular obstacles, ceiling-height zones, AP placement/drag/rotate,
    measure tool, undo/redo (Ctrl+Z / Ctrl+Y). Layer checkboxes toggle
    visibility only — they never mutate geometry.
-3. **Optimize** — the VLM auto-tune loop (spec §10): offscreen heatmap render
-   → metrics packet → local Ollama proposal → strict validator → NumPy scoring
-   gate → apply/rollback, with immutable per-iteration snapshots and one-click
-   revert to `best_state`. Models and thresholds come from `config.yaml`.
+3. **Optimize** — the deterministic SA optimizer (v1.6, goal §1): simulated
+   annealing over AP location + channel with periodic graph-coloring channel
+   repair; energy = coverage-floor deficit + co-/adjacent-channel SINR deficit;
+   seeded RNG gives reproducible results; immutable per-iteration snapshots and
+   one-click revert to `best_state`. Hyperparameters come from the
+   `algo_optimizer` config.yaml section. (The legacy VLM auto-tune loop, spec
+   §10, remains importable but is unwired from the shell.)
 4. **Export** — see below.
 
 ## config.yaml keys
@@ -104,6 +109,13 @@ sudo apt-get install -y libpango-1.0-0 libpangocairo-1.0-0 \
 | `optimizer.min_delta_pct` | `0.5` | score-gate minimum improvement (%) |
 | `optimizer.max_iterations` | `20` | VLM loop iteration cap |
 | `optimizer.convergence_delta_pct` | `0.1` | convergence stop threshold (%) |
+| `algo_optimizer.lam_cov` / `lam_cci` | `1.0` / `1.0` | energy-term weights (coverage / interference) |
+| `algo_optimizer.sinr_floor_db` | `15.0` | SINR floor for the interference term (dB) |
+| `algo_optimizer.noise_mw` | `1e-10` | SINR denominator noise floor (mW) |
+| `algo_optimizer.t0` / `cooling` / `steps_per_temp` / `t_min` | `5.0` / `0.95` / `50` / `0.01` | SA temperature schedule |
+| `algo_optimizer.repair_every` | `10` | graph-coloring channel repair period (proposals) |
+| `algo_optimizer.max_iterations` | `200` | SA iteration cap |
+| `algo_optimizer.seed` | `42` | RNG seed (determinism) |
 
 No credentials belong in `config.yaml`.
 
