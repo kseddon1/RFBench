@@ -1,14 +1,15 @@
 {
   "version": "1.0",
   "generated": "2026-12-26",
-  "description": "Per-band obstacle penetration loss table (dB per single crossing) for RFBench. All loss_db values are engineering estimates for predictive planning, NOT measurements and NOT vendor-verified constants; typical ranges are cited per entry. Loss increases mildly with frequency; per spec \u00a78 the engine sums per-crossing losses along the propagation path.",
+  "description": "Per-band obstacle penetration loss table (dB per single crossing) for RFBench. All loss_db values are engineering estimates for predictive planning, NOT measurements and NOT vendor-verified constants; typical ranges are cited per entry. Loss increases mildly with frequency; per spec §8 the engine sums per-crossing losses along the propagation path. Values are per single crossing; obstacle rectangles are charged once per edge crossed (2 crossings for a ray passing through).",
   "provenance": {
     "type": "engineering estimates",
     "verified": "2026-12-26",
     "notes": [
       "loss_db values are planning estimates labeled as such; typical ranges drawn from vendor deployment planning literature (Cisco/Aruba/Ekahau-style guides) rather than any single measured source.",
-      "Band keys are the spec \u00a74 AP band enum: \"2.4\", \"5\", \"6\".",
-      "Values assume a single homogeneous crossing; real paths may cross multiple materials."
+      "Band keys are the spec §4 AP band enum: \"2.4\", \"5\", \"6\".",
+      "Values assume a single homogeneous crossing; real paths may cross multiple materials.",
+      "2026-12-30: 24 materials added. Concrete thickness variants (concrete_100mm..300mm, concrete_reinforced_200mm) derive from ITU-R P.2040-4 slab physics; doors/low-E glass/metal/elevator/block from Ondalux per-band defaults cross-checked against NIST IR 6055 measurements and Ekahau/Aruba defaults; remaining entries are labeled engineering estimates. Original six entries unchanged (referenced by the golden snapshot and tests). Every entry's notes state its basis."
     ]
   },
   "materials": [
@@ -71,6 +72,246 @@
         "6": 8
       },
       "notes": "ENGINEERING ESTIMATE (not a measurement). Typical planning range 3-15 dB per crossing and highly construction-dependent: the facing drywall dominates at low frequencies; grounded metal facing/resonances can add sharp nulls. Treat as drywall + ~1-3 dB allowance; verify empirically for metal-faced walls."
+    },
+    {
+      "id": "cubicle_partition",
+      "name": "Office cubicle partition (fabric/panel)",
+      "loss_db": {
+        "2.4": 1,
+        "5": 2,
+        "6": 2
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (1/2/2 dB). Low-mass panels; metal-framed systems sit at the high end."
+    },
+    {
+      "id": "drywall_double",
+      "name": "Drywall, double layer or insulated stud wall",
+      "loss_db": {
+        "2.4": 5,
+        "5": 6,
+        "6": 7
+      },
+      "notes": "PLANNING ESTIMATE (no single published per-band figure). Roughly two drywall crossings with insulation fill: Ekahau defaults (drywall 3, interior door 4, interior window 1, brick 10, concrete 12 dB; single-band) gives 3 dB per drywall; ITU-R P.2040 physics puts 26 mm plasterboard alone at only ~1-2 dB, so most of the loss here is cavity fill and studs. Calibrate on site when it matters."
+    },
+    {
+      "id": "plaster_wood_lath",
+      "name": "Plaster on wood lath (older construction)",
+      "loss_db": {
+        "2.4": 5,
+        "5": 6,
+        "6": 7
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found). Dense gypsum/lime plaster 20-25 mm over wood lath; heavier than modern drywall. Check for metal lath (see plaster_metal_lath) — visually identical, very different RF behavior."
+    },
+    {
+      "id": "plaster_metal_lath",
+      "name": "Plaster or stucco on metal lath / wire mesh",
+      "loss_db": {
+        "2.4": 14,
+        "5": 17,
+        "6": 19
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found). Expanded-metal or wire-mesh lath acts as a partial Faraday screen; loss depends on mesh opening vs wavelength and can exceed 20 dB. Common in older interiors and in exterior stucco. Highly variable — survey and calibrate."
+    },
+    {
+      "id": "wood_solid",
+      "name": "Solid wood / timber wall (38 mm+)",
+      "loss_db": {
+        "2.4": 4,
+        "5": 6,
+        "6": 7
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) wood wall (4/6/7 dB). NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com: dry lumber 38 mm measured 3/4/4 dB (2.4/5/6.5 GHz). Moisture content raises loss."
+    },
+    {
+      "id": "door_wood",
+      "name": "Door, wooden (interior)",
+      "loss_db": {
+        "2.4": 3,
+        "5": 4,
+        "6": 5
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (3/4/5 dB); Ekahau defaults (drywall 3, interior door 4, interior window 1, brick 10, concrete 12 dB; single-band) uses 4 dB for an interior office door. Solid-core doors toward the high end."
+    },
+    {
+      "id": "door_metal",
+      "name": "Door, metal / fire-rated",
+      "loss_db": {
+        "2.4": 15,
+        "5": 19,
+        "6": 21
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (15/19/21 dB). Hollow-metal fire doors and frames; leakage around the frame usually limits real loss. Fully sealed metal doors behave like metal_wall."
+    },
+    {
+      "id": "glass_double",
+      "name": "Glass, double-glazed insulated unit (uncoated)",
+      "loss_db": {
+        "2.4": 4,
+        "5": 5,
+        "6": 6
+      },
+      "notes": "PLANNING ESTIMATE: clear glass (see 'glass') plus ~1-2 dB for the second pane and air/argon gap. Applies to UNCOATED units only — most modern double glazing is low-E coated; use glass_low_e when in doubt."
+    },
+    {
+      "id": "glass_low_e",
+      "name": "Glass, low-E / metallized coating",
+      "loss_db": {
+        "2.4": 18,
+        "5": 23,
+        "6": 26
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (18/23/26 dB). Metal-oxide coatings behave close to a conductor (ITU-R P.2040: total reflection limit); individual products range ~20-40+ dB. Common on modern exterior windows and curtain walls."
+    },
+    {
+      "id": "concrete_block",
+      "name": "Concrete masonry block (CMU, hollow)",
+      "loss_db": {
+        "2.4": 10,
+        "5": 13,
+        "6": 15
+      },
+      "notes": "PLANNING ESTIMATE: midpoint of Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) concrete block (9/12/14 dB) and NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com masonry block (11/15/16 dB). Typical 8-inch (200 mm) hollow cinderblock."
+    },
+    {
+      "id": "concrete_block_filled",
+      "name": "Concrete masonry block, grouted / filled",
+      "loss_db": {
+        "2.4": 14,
+        "5": 18,
+        "6": 21
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found): between hollow CMU (concrete_block) and 150 mm solid concrete (concrete_150mm), since grouted cores approach solid concrete. Structural and fire-rated block walls are often grouted."
+    },
+    {
+      "id": "brick_double",
+      "name": "Brick, double wythe (~230 mm)",
+      "loss_db": {
+        "2.4": 10,
+        "5": 13,
+        "6": 15
+      },
+      "notes": "PLANNING ESTIMATE: Ekahau defaults (drywall 3, interior door 4, interior window 1, brick 10, concrete 12 dB; single-band) uses 10 dB for brick; NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com single brick measured 6/15/15 dB; ITU-R P.2040 physics for 230 mm brick gives only ~6.4/6.9/6.8 dB (dry, homogeneous). Value sits between physics and measurement; mortar and moisture push real walls higher."
+    },
+    {
+      "id": "concrete_100mm",
+      "name": "Concrete, solid ~100 mm (4 in)",
+      "loss_db": {
+        "2.4": 8,
+        "5": 13,
+        "6": 15
+      },
+      "notes": "PLANNING ESTIMATE from ITU-R P.2040-4 eqs. (57)/(58) normal-incidence slab physics (Table 3 concrete a=5.24, c=0.0462, d=0.7822; computed with tools/audit_propagation_experiments.py EXP 10 method at 2.437/5.180/5.955 GHz): 8.1/13.3/14.7 dB. NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com measured 102 mm concrete at 15/22/25 dB (lab, includes moisture/aggregate effects) — treat this entry as the optimistic bound."
+    },
+    {
+      "id": "concrete_150mm",
+      "name": "Concrete, solid ~150 mm (6 in)",
+      "loss_db": {
+        "2.4": 12,
+        "5": 19,
+        "6": 21
+      },
+      "notes": "PLANNING ESTIMATE from ITU-R P.2040-4 eqs. (57)/(58) normal-incidence slab physics (Table 3 concrete a=5.24, c=0.0462, d=0.7822; computed with tools/audit_propagation_experiments.py EXP 10 method at 2.437/5.180/5.955 GHz): 11.5/19.3/21.4 dB. Close to the generic 'concrete' entry at 2.4 GHz but notably higher at 5/6 GHz."
+    },
+    {
+      "id": "concrete_200mm",
+      "name": "Concrete, solid ~200 mm (8 in)",
+      "loss_db": {
+        "2.4": 15,
+        "5": 25,
+        "6": 28
+      },
+      "notes": "PLANNING ESTIMATE from ITU-R P.2040-4 eqs. (57)/(58) normal-incidence slab physics (Table 3 concrete a=5.24, c=0.0462, d=0.7822; computed with tools/audit_propagation_experiments.py EXP 10 method at 2.437/5.180/5.955 GHz): 14.7/25.3/28.1 dB. NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com measured 203 mm concrete at 29/48/54 dB (lab) — real walls often sit between the two; calibrate with a survey."
+    },
+    {
+      "id": "concrete_300mm",
+      "name": "Concrete, solid ~300 mm (12 in, load-bearing)",
+      "loss_db": {
+        "2.4": 21,
+        "5": 37,
+        "6": 41
+      },
+      "notes": "PLANNING ESTIMATE from ITU-R P.2040-4 eqs. (57)/(58) normal-incidence slab physics (Table 3 concrete a=5.24, c=0.0462, d=0.7822; computed with tools/audit_propagation_experiments.py EXP 10 method at 2.437/5.180/5.955 GHz): 21.3/37.3/41.4 dB. Structural cores, shear walls, parking structures. Signal through such walls is usually negligible; plan coverage per side."
+    },
+    {
+      "id": "concrete_reinforced_200mm",
+      "name": "Reinforced concrete ~200 mm (with rebar)",
+      "loss_db": {
+        "2.4": 17,
+        "5": 32,
+        "6": 37
+      },
+      "notes": "PLANNING ESTIMATE: ITU-R P.2040-4 eqs. (57)/(58) normal-incidence slab physics (Table 3 concrete a=5.24, c=0.0462, d=0.7822; computed with tools/audit_propagation_experiments.py EXP 10 method at 2.437/5.180/5.955 GHz) for 200 mm plain concrete (14.7/25.3/28.1) plus the rebar increment measured by NIST IR 6055 (Stone 1997) lab-slab measurements, via wifivitae.com (reinforced vs plain 203 mm: +2/+7/+9 dB). Rebar spacing vs wavelength makes the increment grow with frequency."
+    },
+    {
+      "id": "stone_wall",
+      "name": "Natural stone wall (~400 mm+)",
+      "loss_db": {
+        "2.4": 15,
+        "5": 20,
+        "6": 24
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found). Thick rubble/ashlar walls in historic buildings; density and moisture vary widely (roughly 12-30 dB). Survey and calibrate."
+    },
+    {
+      "id": "exterior_wood_frame",
+      "name": "Exterior wall, wood frame + siding + insulation",
+      "loss_db": {
+        "2.4": 6,
+        "5": 8,
+        "6": 9
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found): sheathing, insulation and siding over studs. Foil-faced insulation, metal siding or stucco on metal lath raise this sharply — use foil_insulation / metal_wall / plaster_metal_lath for those."
+    },
+    {
+      "id": "foil_insulation",
+      "name": "Foil-backed insulation / radiant barrier",
+      "loss_db": {
+        "2.4": 15,
+        "5": 20,
+        "6": 22
+      },
+      "notes": "PLANNING ESTIMATE (no published per-band figure found). A thin continuous metal film reflects most energy; seams and perforations limit real loss. Common in exterior walls, attics and HVAC chases."
+    },
+    {
+      "id": "metal_wall",
+      "name": "Metal wall / panel (incl. insulated cooler/freezer panels)",
+      "loss_db": {
+        "2.4": 25,
+        "5": 30,
+        "6": 32
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (25/30/32 dB). Continuous sheet metal; leakage at seams and openings dominates what gets through."
+    },
+    {
+      "id": "elevator_shaft",
+      "name": "Elevator shaft",
+      "loss_db": {
+        "2.4": 30,
+        "5": 35,
+        "6": 38
+      },
+      "notes": "PLANNING ESTIMATE from Ondalux Heatmap per-band defaults (ondaluxheatmap.com, 2026) (30/35/38 dB); Ekahau and HPE Aruba VisualRF both use ~30 dB and above. Steel car + concrete/metal shaft; treat as near-opaque."
+    },
+    {
+      "id": "shelving_dry_goods",
+      "name": "Shelving / racks, dry goods (warehouse, library)",
+      "loss_db": {
+        "2.4": 1.5,
+        "5": 2,
+        "6": 2.5
+      },
+      "notes": "PLANNING ESTIMATE: HPE Aruba planning guidance of ~3 dB per meter of dry goods, split across the 2 edge crossings of a ~1 m deep obstacle; mild frequency rise assumed. Per-crossing value: an obstacle rectangle is charged once per edge, so a ray passing THROUGH an obstacle pays this twice. Intended for obstacles, not walls."
+    },
+    {
+      "id": "shelving_liquids",
+      "name": "Shelving / racks, liquids or water-rich goods",
+      "loss_db": {
+        "2.4": 5,
+        "5": 6,
+        "6": 7
+      },
+      "notes": "PLANNING ESTIMATE: HPE Aruba planning guidance of ~10 dB per meter of liquids, split across the 2 edge crossings of a ~1 m deep obstacle; water absorption rises with frequency. Per-crossing value: an obstacle rectangle is charged once per edge, so a ray passing THROUGH an obstacle pays this twice. Intended for obstacles (grocery, beverage, medical supply storage)."
     }
   ]
 }

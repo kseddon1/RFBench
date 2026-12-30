@@ -244,11 +244,27 @@ by up to ~15 dB. Vendor cross-check: Cisco brick ~10 / concrete ~12 / drywall
 gypsum 3/4/9, common glass 7/12, 240 mm concrete 25/30/35. RFBench's brick @ 7
 and concrete @ 15 sit at/below the low end of these tables (audit F5/F6).
 
-**Missing materials** that industry tables include: elevator shaft (~30 dB),
-metal door, low-E glass (20–40 dB), human bodies, water/fish tanks, filing
-cabinets/racks. The `Obstacle` type supports a generic material, so adding these
-entries needs **no UI change** — the material picker enumerates
-`materials.json` at load time.
+**Expanded catalog (2026-12-30).** 24 entries were added; the six above are
+unchanged (golden snapshot and tests reference them). Each entry's `notes`
+state its basis:
+
+| basis | ids |
+|---|---|
+| ITU-R P.2040-4 slab physics (EXP 10 method) | `concrete_100mm` 8/13/15, `concrete_150mm` 12/19/21, `concrete_200mm` 15/25/28, `concrete_300mm` 21/37/41 |
+| ITU physics + NIST IR 6055 rebar increment (+2/+7/+9) | `concrete_reinforced_200mm` 17/32/37 |
+| Ondalux per-band defaults, cross-checked vs NIST / Ekahau / Aruba | `cubicle_partition` 1/2/2, `wood_solid` 4/6/7, `door_wood` 3/4/5, `door_metal` 15/19/21, `glass_low_e` 18/23/26, `concrete_block` 10/13/15, `metal_wall` 25/30/32, `elevator_shaft` 30/35/38 |
+| blended vendor / NIST / ITU | `brick_double` 10/13/15 |
+| HPE Aruba dB-per-metre guidance, split over 2 edge crossings | `shelving_dry_goods` 1.5/2/2.5, `shelving_liquids` 5/6/7 |
+| labeled engineering estimates (no published per-band figure) | `drywall_double`, `plaster_wood_lath`, `plaster_metal_lath`, `glass_double`, `concrete_block_filled`, `stone_wall`, `exterior_wood_frame`, `foil_insulation` |
+
+This closes the thickness gap (audit F11) by offering concrete at four
+thicknesses instead of a single dimension. NIST's lab measurements run well
+above ITU physics for thick concrete (203 mm: 29/48/54 vs 15/25/28), so the
+ITU-based entries are the optimistic bound. Use v1.7 RF calibration (§17) to
+pull them toward a measured site. Obstacle materials are charged per edge
+crossing, so a ray through an obstacle pays the value twice (§7); the
+shelving entries are sized with that in mind. Still not modeled: human bodies
+and water/fish tanks as such (use `shelving_liquids` as a proxy).
 
 ---
 
