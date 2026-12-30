@@ -1,13 +1,14 @@
 {
   "version": "1.0",
   "generated": "2026-12-26",
-  "description": "Antenna pattern catalog for RFBench (spec \u00a74/\u00a78). Entries with beamwidth_deg = null are omnidirectional (isotropic-in-azimuth); non-null beamwidth_deg entries are directional. Elevation patterns are recorded conceptually but excluded from v1.4 math.",
+  "description": "Antenna pattern catalog for RFBench (spec §4/§8). Entries with beamwidth_deg = null are omnidirectional (isotropic-in-azimuth); non-null beamwidth_deg entries are directional. Elevation patterns are recorded conceptually but excluded from v1.4 math.",
   "provenance": {
     "type": "engineering estimates",
     "verified": "2026-12-26",
     "notes": [
       "gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe).",
-      "No web verification performed: these are generic catalog archetypes, not vendor-specific SKUs; values are planning estimates labeled as such."
+      "No web verification performed: these are generic catalog archetypes, not vendor-specific SKUs; values are planning estimates labeled as such.",
+      "2026-12-30: Cisco vendor entries (ids cisco_*) added from Cisco data sheets / install guides / antenna reference guide; gains are vendor peak gains, beamwidths vendor azimuth 3 dB figures; sidelobe_db on Cisco directional entries remains a planning estimate. See each entry's notes for the source and any cross-document discrepancy."
     ]
   },
   "antennas": [
@@ -55,6 +56,231 @@
       "beamwidth_deg": 30,
       "sidelobe_db": -15,
       "notes": "Directional high-gain; ~30 deg horizontal beamwidth, narrow. gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe). Useful for point-to-point links and long corridors; placement error is heavily penalized."
+    },
+    {
+      "id": "cisco_c9120axi_int_24",
+      "name": "Cisco C9120AXI internal (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 4.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Catalyst 9120AX data sheet (datasheet-c78-742115): 2.4 GHz peak gain 4 dBi (XOR radio). Deployment guide quotes 3 dBi for the XOR radio; data sheet value used."
+    },
+    {
+      "id": "cisco_c9120axi_int_5",
+      "name": "Cisco C9120AXI internal (5 GHz)",
+      "band": "5",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Catalyst 9120AX data sheet (datasheet-c78-742115): 5 GHz peak gain 5 dBi (dedicated and XOR radios). Deployment guide quotes 4 dBi; data sheet value used."
+    },
+    {
+      "id": "cisco_cw9164i_int_24",
+      "name": "Cisco CW9164I internal (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 3.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Catalyst 9164 Series data sheet (catalyst-9164-series-access-points-ds): 2.4 GHz peak gain 3 dBi."
+    },
+    {
+      "id": "cisco_cw9164i_int_5",
+      "name": "Cisco CW9164I internal (5 GHz)",
+      "band": "5",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Catalyst 9164 Series data sheet (catalyst-9164-series-access-points-ds): 5 GHz peak gain 5 dBi."
+    },
+    {
+      "id": "cisco_cw9164i_int_6",
+      "name": "Cisco CW9164I internal (6 GHz)",
+      "band": "6",
+      "gain_dbi": 4.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Catalyst 9164 Series data sheet (catalyst-9164-series-access-points-ds): 6 GHz peak gain 4 dBi."
+    },
+    {
+      "id": "cisco_cw9174i_int_24",
+      "name": "Cisco CW9174I internal (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9174 Series data sheet (wireless-9174-series-access-points-ds): 2.4 GHz peak gain 5 dBi."
+    },
+    {
+      "id": "cisco_cw9174i_int_5",
+      "name": "Cisco CW9174I internal (5 GHz)",
+      "band": "5",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9174 Series data sheet (wireless-9174-series-access-points-ds): 5 GHz peak gain 5 dBi."
+    },
+    {
+      "id": "cisco_cw9174i_int_6",
+      "name": "Cisco CW9174I internal (6 GHz)",
+      "band": "6",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9174 Series data sheet (wireless-9174-series-access-points-ds): 6 GHz peak gain 6 dBi."
+    },
+    {
+      "id": "cisco_c9124axi_int_24",
+      "name": "Cisco C9124AXI internal omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 7.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Vertical polarization. Source: Cisco Catalyst 9124AX Series data sheet (nb-06-cat9124-ser-ap-ds-cte-en): 2.4 GHz peak gain 7 dBi."
+    },
+    {
+      "id": "cisco_c9124axi_int_5",
+      "name": "Cisco C9124AXI internal omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 7.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Vertical polarization. Source: Cisco Catalyst 9124AX Series data sheet (nb-06-cat9124-ser-ap-ds-cte-en): 5 GHz peak gain 7 dBi."
+    },
+    {
+      "id": "cisco_c9124axd_int_24",
+      "name": "Cisco C9124AXD internal directional (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 9.0,
+      "beamwidth_deg": 70,
+      "sidelobe_db": -15,
+      "notes": "Directional, dual polarization; azimuth 70 deg, elevation 65 deg. Source: Cisco Catalyst 9124AX Series data sheet (nb-06-cat9124-ser-ap-ds-cte-en): 2.4 GHz peak gain 9 dBi. Cisco's antenna reference guide lists 7 dBi / az 70 & 65 deg instead (older revision); data sheet used. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth."
+    },
+    {
+      "id": "cisco_c9124axd_int_5",
+      "name": "Cisco C9124AXD internal directional (5 GHz)",
+      "band": "5",
+      "gain_dbi": 9.0,
+      "beamwidth_deg": 55,
+      "sidelobe_db": -15,
+      "notes": "Directional, dual polarization; azimuth 55 deg, elevation 50 deg. Source: Cisco Catalyst 9124AX Series data sheet (nb-06-cat9124-ser-ap-ds-cte-en): 5 GHz peak gain 9 dBi. Cisco's antenna reference guide lists 7 dBi / az 70 & 65 deg instead (older revision); data sheet used. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth."
+    },
+    {
+      "id": "cisco_air_ant2547v_24",
+      "name": "Cisco AIR-ANT2547V-N / 2547VG-N(S) dual-band omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 4.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Dual-band omni collinear (white -N / gray -VG; -NS = self-identifying). 2.4 GHz gain 4 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2547v_5",
+      "name": "Cisco AIR-ANT2547V-N / 2547VG-N(S) dual-band omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 7.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Dual-band omni collinear (white -N / gray -VG; -NS = self-identifying). 5 GHz gain 7 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2568vg_24",
+      "name": "Cisco AIR-ANT2568VG-N(S) dual-band omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Dual-band omni (-NS = self-identifying). 2.4 GHz gain 6 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2568vg_5",
+      "name": "Cisco AIR-ANT2568VG-N(S) dual-band omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Dual-band omni (-NS = self-identifying). 5 GHz gain 8 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2450v_24",
+      "name": "Cisco AIR-ANT2450V-N= 2.4 GHz omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Single-band omni. 2.4 GHz gain 5 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2480v_24",
+      "name": "Cisco AIR-ANT2480V-N= 2.4 GHz omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Single-band omni. The reference guide lists azimuth 10 deg / elevation omni, which reads swapped for an omni; modeled omni in azimuth. 2.4 GHz gain 8 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant5180v_5",
+      "name": "Cisco AIR-ANT5180V-N= 5 GHz omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "C9124AXE external antenna. Single-band omni (4.9-5.85 GHz). 5 GHz gain 8 dBi. Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas / Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2588p4m_24",
+      "name": "Cisco AIR-ANT2588P4M-N(S) dual-band 4-port patch (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": 95,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. 4-port dual-polarized patch. Nominal 8 dBi per the 9124AX HIG; antenna install guide gives V-pol 9.1/9.6 dBi, H-pol 7.1/7.8 dBi, azimuth 3 dB beamwidth V-pol 95 deg (2.4) / 148 deg (5), F/B > 20 dB V-pol, > 10 dB H-pol. 2.4 GHz gain 8 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2588p4m_5",
+      "name": "Cisco AIR-ANT2588P4M-N(S) dual-band 4-port patch (5 GHz)",
+      "band": "5",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": 148,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. 4-port dual-polarized patch. Nominal 8 dBi per the 9124AX HIG; antenna install guide gives V-pol 9.1/9.6 dBi, H-pol 7.1/7.8 dBi, azimuth 3 dB beamwidth V-pol 95 deg (2.4) / 148 deg (5), F/B > 20 dB V-pol, > 10 dB H-pol. 5 GHz gain 8 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2413p2m_24",
+      "name": "Cisco AIR-ANT2413P2M-N= 2.4 GHz 2-port patch (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 13.0,
+      "beamwidth_deg": 30,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. Directional dual-polarized, 2-port; azimuth 30 deg. 2.4 GHz gain 13 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant5114p2m_5",
+      "name": "Cisco AIR-ANT5114P2M-N= 5 GHz 2-port patch (5 GHz)",
+      "band": "5",
+      "gain_dbi": 14.0,
+      "beamwidth_deg": 30,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. Directional dual-polarized, 2-port (5.15-5.9 GHz); azimuth 30 deg. 5 GHz gain 14 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2513p4m_24",
+      "name": "Cisco AIR-ANT2513P4M-N(S) dual-band 4-port array (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 13.0,
+      "beamwidth_deg": 31,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. Four-port dual-band polarization-diverse directional array; azimuth 31 deg both bands (-NS = self-identifying). 2.4 GHz gain 13 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "cisco_air_ant2513p4m_5",
+      "name": "Cisco AIR-ANT2513P4M-N(S) dual-band 4-port array (5 GHz)",
+      "band": "5",
+      "gain_dbi": 13.0,
+      "beamwidth_deg": 31,
+      "sidelobe_db": -15,
+      "notes": "C9124AXE external antenna. Four-port dual-band polarization-diverse directional array; azimuth 31 deg both bands (-NS = self-identifying). 5 GHz gain 13 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
     }
   ]
 }

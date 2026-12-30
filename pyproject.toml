@@ -9,6 +9,8 @@ description = "RFBench — wireless design workbench: indoor predictive RF surve
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+authors = [{ name = "Kirk Seddon" }]
+classifiers = ["License :: OSI Approved :: MIT License"]
 # Core = headless engine deps only (spec §17): the engine installs and its
 # tests run with NO Qt on the system. GUI/export stack is opt-in extras.
 dependencies = [

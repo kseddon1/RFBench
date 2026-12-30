@@ -155,3 +155,7 @@ Handoff exports are produced by the headless engine module
 - Exports never mutate the `ProjectDesign`; export runs synchronously on the
   calling thread (documented blocking-vs-deferred choice in
   `rfbui/export_dialog.py`).
+
+## License
+
+MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Kirk Seddon.

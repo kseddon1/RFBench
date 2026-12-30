@@ -298,6 +298,8 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(self.antenna_panel, self.wall_obstacle_panel)
         self.tabifyDockWidget(self.wall_obstacle_panel, self.signal_dock)
         self.tabifyDockWidget(self.signal_dock, self.survey_panel)
+        # Qt selects the LAST tabified dock; open on Signal Strength instead.
+        self.signal_dock.raise_()
 
         # ---- M5: modeless export dialog (not docked) ----
         self.export_dialog = ExportDialog(parent=self)

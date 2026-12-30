@@ -305,3 +305,21 @@ def test_residual_display_removes_receiver_gain_and_flattens_after_apply(tmp_pat
     assert first[(50.5, 20.5)] == pytest.approx(-2.0, abs=0.3)  # +2 dB drywall truth
     p.apply()
     assert max(abs(pt["residual_db"]) for pt in cv.measured_points()) < 0.3
+
+
+def test_signal_strength_tab_selected_at_launch():
+    from PyQt6.QtWidgets import QTabBar
+    win = MainWindow()
+    win.show()
+    try:
+        _APP.processEvents()
+        bars = [tb for tb in win.findChildren(QTabBar)
+                if "Signal Strength" in [tb.tabText(i) for i in range(tb.count())]]
+        assert len(bars) == 1
+        assert bars[0].tabText(bars[0].currentIndex()) == "Signal Strength"
+    finally:
+        # A shown MainWindow would keep its Undo/Redo shortcuts live and
+        # swallow Ctrl+Z/Ctrl+Y sent by later tests (test_ui_tools).
+        win.close()
+        win.deleteLater()
+        _APP.processEvents()
