@@ -450,3 +450,57 @@ def test_set_floor_rebuilds_scene_items():
     assert cv.floor is not None
     cv.set_floor(None)
     assert cv.floor is None
+
+# ------------------------------------------------ v1.7 measured layer + stamp
+
+
+def test_measured_layer_toggle_is_view_state_only():
+    disp = DirtyDispatcher()
+    cv = make_canvas(dispatcher=disp)
+    assert "measured" in LAYERS
+    cv.set_measured_points([{"x_ft": 10.0, "y_ft": 12.0, "rssi_dbm": -55.0}])
+    items = cv._layer_items["measured"]
+    assert len(items) == 1 and items[0].pos() == QPointF(10.0, 12.0)
+    cv.set_layer_visible("measured", False)
+    assert not items[0].isVisible()
+    assert disp.tensor_pending is False and disp.phy_pending is False
+    cv.set_layer_visible("measured", True)
+    assert items[0].isVisible()
+
+
+def test_survey_stamp_emits_scene_feet():
+    disp = DirtyDispatcher()
+    cv = make_canvas(dispatcher=disp)
+    got = []
+    cv.survey_stamp_requested.connect(lambda x, y: got.append((x, y)))
+    cv.set_tool(Tool.SURVEY_STAMP)
+    send_mouse(cv, 40, 30, QEvent.Type.MouseButtonPress)
+    assert got == [(40.0, 30.0)]
+    assert disp.tensor_pending is False  # stamping never edits the design
+    assert cv.floor.aps == []
+
+
+def test_measured_residual_colours_diverge():
+    from rfbui.canvas import residual_color
+
+    cv = make_canvas()
+    cv.set_measured_points([
+        {"x_ft": 1, "y_ft": 1, "rssi_dbm": -50, "residual_db": 8.0},
+        {"x_ft": 2, "y_ft": 2, "rssi_dbm": -50, "residual_db": -8.0},
+        {"x_ft": 3, "y_ft": 3, "rssi_dbm": -50, "residual_db": None},
+    ], mode="residual")
+    pos, neg, none = cv._layer_items["measured"]
+    assert pos.brush().color().getRgb()[:3] == residual_color(8.0)
+    assert neg.brush().color().getRgb()[:3] == residual_color(-8.0)
+    assert residual_color(8.0)[2] > residual_color(8.0)[0]   # purple: stronger
+    assert residual_color(-8.0)[0] > residual_color(-8.0)[2]  # orange: weaker
+    assert none.brush().style() == Qt.BrushStyle.NoBrush
+    with pytest.raises(ValueError):
+        cv.set_measured_points([], mode="bogus")
+
+
+def test_measured_points_cleared_on_floor_switch():
+    cv = make_canvas()
+    cv.set_measured_points([{"x_ft": 1, "y_ft": 1, "rssi_dbm": -50}])
+    cv.set_floor(make_floor())
+    assert cv.measured_points() == [] and cv._layer_items["measured"] == []

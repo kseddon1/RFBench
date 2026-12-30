@@ -578,3 +578,60 @@ Optimization / Signal Strength; `_switch_floor` syncs `algo_panel.set_floor`.
 `rfbui/vlm_panel.py`, `rfbengine/vlm.py`, `rfbengine/optimizer.py` remain
 importable (backward compat; tests/test_ui_vlm_panel.py, test_optimizer.py,
 test_vlm.py stay green) but are unwired from the shell.
+
+## v1.7 RF calibration contracts (pinned 2026-12-30; goal v1.7.1)
+
+### rfbengine/survey.py (headless: NumPy + stdlib + PyYAML; no Qt, no network)
+- Survey file `schema_version "1.0"`: `sensors` (sensor_id, host, x_ft, y_ft,
+  band, role fixed|mobile, token_env = env-var NAME), `targets` (bssid, ap_id,
+  ssid, note), `samples` (t, x_ft, y_ft, bssid, rssi_dbm, band [required],
+  channel, source, n_frames, antenna_id). `load_survey` / `save_survey`
+  (validated, atomic write) / `validate_survey_dict`.
+- `group_points`, `crossing_counts` (mirrors the `_ap_block` crossing test),
+  `evaluate_points` (exclusion reasons: unmapped, unknown_ap, ap_disabled,
+  band_disabled, outside_floor).
+- `CalibrationFitter(config_path=…, **overrides).fit(floor, sf, targets=None,
+  base_losses=None) -> CalibrationProposal` (global_offset_db,
+  receiver_offsets_db, ap_offsets_db, material_deltas_db, insufficient,
+  support, clamped, stats, evaluations).
+- `calibrated_material_losses(catalog, rf_calibration)`,
+  `proposal_to_rf_calibration(proposal, source_floor_id=, applied_at=)`.
+
+### Engine seams
+- `compute_signal` / `compute_signal_dirty` / `compute_cci` accept
+  `material_losses=None` (None = `data/materials.json`).
+- `ProjectDesign.rf_calibration: Optional[dict]` ↔ optional `project.json`
+  key `rf_calibration` (omitted when None).
+
+### rfbui/wlanscope_client.py (Qt-free, stdlib urllib)
+- `WlanscopeClient(host, token, fetch=None)`: `health()`, `sensor_id()`,
+  `readings()` (GET /state), `bss_reading(bssid)` (GET /bss/<bssid>, None on
+  404). Errors are `WlanscopeError` and never contain the token.
+- `FreshReadingAccumulator`, `collect_window`, `collect_windows` (multi-node,
+  per-node error isolation), `dwell_reading`, `results_to_samples`.
+
+### rfbui/survey_panel.py — `SurveyPanel` ("RF Calibration", objectName survey_panel)
+- objectNames: sensor_table, target_table, proposal_table, collect_button,
+  walk_button, walk_source_combo, walk_target_combo, walk_band_combo,
+  fit_button, apply_button, clear_calibration_button, stats_label,
+  diagnostics_label, applied_label, measured_color_mode.
+- Seams: `client_factory(host, token_env)`, `synchronous`,
+  `_ask_manual_rssi`, `_pick_survey_path`.
+- `request_stop()` keeps partial results; `stop_workers()` waits and discards
+  them (floor switch, MainWindow.closeEvent).
+- Apply/Clear: sets `project.rf_calibration`, calls
+  `dispatcher.mark_tensor_dirty(None)`, emits `calibration_changed`
+  (MainWindow then flushes).
+
+### Canvas / main
+- `Tool.SURVEY_STAMP` emits `survey_stamp_requested(x_ft, y_ft)`. It never
+  edits the design.
+- LAYERS gains `"measured"`. `set_measured_points(points, mode="rssi"|"residual")`
+  is view-state only.
+- `MainWindow.material_losses()` feeds `_default_recompute`.
+  `win.survey_panel` is tabified after Signal Strength.
+
+### Tools
+- `tools/pull_wlanscope_survey.py --node … --token-env VAR --out … [--x --y
+  --band --ap-map --window --interval]`. Exit codes: 0 ok, 2 args/survey,
+  3 node unreachable/unauthorized.

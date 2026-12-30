@@ -77,7 +77,8 @@ from rfbengine.bundle import (
     save_bundle,
 )
 from rfbengine.floor import VALID_BANDS, Calibration, FloorDesign, ProjectDesign, ViewState
-from rfbengine.propagation import compute_cci, compute_signal
+from rfbengine.propagation import compute_cci, compute_signal, load_material_losses
+from rfbengine.survey import calibrated_material_losses
 from rfbui.apmodel import APTableModel
 from rfbui.canvas import (
     BAND_LABELS,
@@ -91,6 +92,7 @@ from rfbui.dispatcher import DirtyDispatcher
 from rfbui.export_dialog import ExportDialog
 from rfbui.antenna_panel import AntennaManagerPanel
 from rfbui.wall_obstacle_panel import WallObstacleManagerPanel
+from rfbui.survey_panel import SurveyPanel
 
 __all__ = [
     "MainWindow",
@@ -119,6 +121,7 @@ TOOL_LABELS: dict[str, str] = {
     "measure": "Measure",
     "select": "Select",
     "erase": "Erase",
+    "survey_stamp": "Survey Stamp",
 }
 
 
@@ -279,11 +282,22 @@ class MainWindow(QMainWindow):
         self.wall_obstacle_panel = WallObstacleManagerPanel(parent=self)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.wall_obstacle_panel)
         self.signal_dock = self._build_signal_dock()
+        # ---- v1.7: RF Calibration (measured survey -> material deltas) ----
+        self.survey_panel = SurveyPanel(
+            parent=self, canvas=self.canvas, dispatcher=self.dispatcher,
+            project_getter=lambda: self._project, config_path=DEFAULT_CONFIG_PATH,
+            bundle_dir_getter=lambda: (os.path.dirname(self._bundle_path)
+                                       if self._bundle_path else None))
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.survey_panel)
+        self.survey_panel.status_message.connect(self._set_status)
+        # Apply/Clear: show the re-predicted heatmap immediately.
+        self.survey_panel.calibration_changed.connect(lambda _cal: self.flush_dirty())
         # Tab order: Layers, APs, Antennas, Walls & Obstacles, Signal Strength.
         self.tabifyDockWidget(layer_dock, self.ap_dock)
         self.tabifyDockWidget(self.ap_dock, self.antenna_panel)
         self.tabifyDockWidget(self.antenna_panel, self.wall_obstacle_panel)
         self.tabifyDockWidget(self.wall_obstacle_panel, self.signal_dock)
+        self.tabifyDockWidget(self.signal_dock, self.survey_panel)
 
         # ---- M5: modeless export dialog (not docked) ----
         self.export_dialog = ExportDialog(parent=self)
@@ -568,6 +582,8 @@ class MainWindow(QMainWindow):
         # fresh import (spec §3 copy-on-import restore path).
         self._restore_floor_image(floor)
         self.ap_model.set_floor(floor)
+        if hasattr(self, "survey_panel"):
+            self.survey_panel.set_floor(floor)
         self._sync_layer_checks()
         self._sync_unlock_action()
         self._set_status(
@@ -843,15 +859,35 @@ class MainWindow(QMainWindow):
         floor = self.canvas.floor
         if floor is None:
             return
-        tensor = compute_signal(floor)
+        # v1.7: an applied RF calibration overrides the catalog losses for
+        # the Signal/CCI layers only (metrics/export/optimizer stay raw).
+        losses = self.material_losses()
+        kw = {"material_losses": losses} if losses is not None else {}
+        tensor = compute_signal(floor, **kw)
         self.canvas.render_heatmap(tensor, radio_bands=radio_bands_of(floor))
         # Per-band CCI from the one signal pass, so the band filter can
         # recombine visible bands without another propagation run.
         self.canvas.render_cci({
             band: compute_cci(floor, min_rssi_dbm=self.canvas.min_rssi_dbm,
-                              bands=(band,), rssi=tensor)
+                              bands=(band,), rssi=tensor, **kw)
             for band in VALID_BANDS
         })
+        # Residual colouring follows the new prediction.
+        self.survey_panel.refresh_measured()
+
+    def material_losses(self) -> Optional[dict]:
+        """Catalog + applied ``rf_calibration`` deltas, or None if uncalibrated."""
+        cal = self._project.rf_calibration if self._project is not None else None
+        if not cal:
+            return None
+        if getattr(self, "_catalog_losses", None) is None:
+            self._catalog_losses = load_material_losses()
+        return calibrated_material_losses(self._catalog_losses, cal)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+        """Stop survey workers before teardown (goal R16)."""
+        self.survey_panel.stop_workers()
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ sync
 

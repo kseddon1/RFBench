@@ -350,7 +350,7 @@ def _floor_from_dict(d: dict[str, Any]) -> FloorDesign:
 
 
 def _project_to_dict(project: ProjectDesign) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "schema_version": project.schema_version,
         "site_name": project.site_name,
         "created_at": project.created_at,
@@ -358,6 +358,27 @@ def _project_to_dict(project: ProjectDesign) -> dict[str, Any]:
             {"floor_id": f.floor_id, "name": f.name} for f in project.floors
         ],
     }
+    # v1.7 additive-only key: absent when uncalibrated, so pre-v1.7 bundles
+    # and uncalibrated saves stay byte-compatible.
+    if project.rf_calibration is not None:
+        out["rf_calibration"] = json.loads(json.dumps(project.rf_calibration))
+    return out
+
+
+def _load_rf_calibration(raw: Any) -> Optional[dict]:
+    """Validate the optional v1.7 ``rf_calibration`` key (shape only)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise BundleError("project.json 'rf_calibration' must be an object")
+    deltas = raw.get("material_deltas_db", {})
+    if not isinstance(deltas, dict) or not all(
+            isinstance(v, dict) and all(isinstance(d, (int, float)) for d in v.values())
+            for v in deltas.values()):
+        raise BundleError(
+            "project.json 'rf_calibration.material_deltas_db' must map "
+            "material_id -> {band: number}")
+    return raw
 
 
 def _floor_dir_sort_key(dir_name: str) -> tuple[int, int, str]:
@@ -569,6 +590,7 @@ def load_bundle(path: str) -> ProjectDesign:
         site_name=str(project_data.get("site_name", "")),
         created_at=str(project_data.get("created_at", "")),
         floors=floors,
+        rf_calibration=_load_rf_calibration(project_data.get("rf_calibration")),
     )
     setattr(project, _ASSETS_ATTR, assets)
     return project

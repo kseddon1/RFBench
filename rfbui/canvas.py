@@ -149,6 +149,7 @@ __all__ = [
     "BAND_LABELS",
     "band_layer_key",
     "radio_bands_of",
+    "residual_color",
     "HIT_TOLERANCE_PX",
     "ZOOM_FACTOR",
     "CanvasView",
@@ -167,6 +168,9 @@ class Tool(str, Enum):
     MEASURE = "measure"
     SELECT = "select"
     ERASE = "erase"
+    #: v1.7 walk-survey stamp: a click emits ``survey_stamp_requested`` with
+    #: the scene position (feet); the RF Calibration panel supplies the RSSI.
+    SURVEY_STAMP = "survey_stamp"
 
 
 #: Layer keys for the spec §7 layer checkboxes (order = UI order).
@@ -181,6 +185,7 @@ LAYERS: tuple[str, ...] = (
     "heatmap",
     "cci",
     "validation_pins",
+    "measured",
 )
 
 #: Human-readable layer labels (spec §7 wording; v1.5 goal §5.2 renames the
@@ -193,7 +198,26 @@ LAYER_LABELS: dict[str, str] = {
     "heatmap": "Signal",
     "cci": "CCI",
     "validation_pins": "Validation Pins",
+    "measured": "Measured",
 }
+
+#: v1.7 measured-point residual ramp (PuOr diverging, colour-blind safe):
+#: measured STRONGER than predicted -> purple, WEAKER -> orange, 0 -> grey.
+#: Saturates at +/- _RESIDUAL_SAT_DB.
+_RESIDUAL_POS = np.array([94.0, 60.0, 153.0])
+_RESIDUAL_NEG = np.array([230.0, 97.0, 1.0])
+_RESIDUAL_MID = np.array([236.0, 236.0, 236.0])
+_RESIDUAL_SAT_DB = 10.0
+#: Measured point marker diameter in screen px (zoom-independent).
+_MEASURED_PX = 9.0
+
+
+def residual_color(residual_db: float) -> tuple[int, int, int]:
+    """RGB for a measured-minus-predicted residual (dB) on the PuOr ramp."""
+    t = max(-1.0, min(1.0, float(residual_db) / _RESIDUAL_SAT_DB))
+    end = _RESIDUAL_POS if t >= 0 else _RESIDUAL_NEG
+    rgb = _RESIDUAL_MID + (end - _RESIDUAL_MID) * abs(t)
+    return tuple(int(round(c)) for c in rgb)
 
 #: Band filter labels for the Signal-tab band checkboxes (one per VALID_BANDS).
 BAND_LABELS: dict[str, str] = {"2.4": "2.4 GHz", "5": "5 GHz", "6": "6 GHz"}
@@ -522,6 +546,8 @@ class CanvasView(QGraphicsView):
     #: selection change (canvas click, erase, floor switch) so the MainWindow
     #: AP table can highlight the matching row.
     selection_changed = pyqtSignal(object)
+    #: v1.7: SURVEY_STAMP click at scene (x_ft, y_ft).
+    survey_stamp_requested = pyqtSignal(float, float)
 
     def __init__(
         self,
@@ -592,6 +618,10 @@ class CanvasView(QGraphicsView):
         #: Band filter (Signal tab checkboxes): which bands feed Signal/CCI.
         #: Display-only — toggling re-renders cached tensors, never recomputes.
         self._band_visible: dict[str, bool] = {b: True for b in VALID_BANDS}
+        #: v1.7 survey points shown on the "measured" layer (see
+        #: set_measured_points) and their colour mode.
+        self._measured_points: list[dict] = []
+        self._measured_mode: str = "rssi"
         #: v1.5: per-entity stroke item + its base pen (selection highlight
         #: touches ONLY the stroke item — the AP label halo keeps NoPen).
         self._stroke_item: dict[str, QGraphicsItem] = {}
@@ -630,6 +660,7 @@ class CanvasView(QGraphicsView):
         self._heatmap_radio_bands = None
         self._cci_tensor = None
         self._cci_by_band = None
+        self._measured_points = []  # survey points belong to the old floor
         self._band_visible = {
             b: (True if floor is None else bool(
                 floor.view_state.layer_visibility.get(band_layer_key(b), True)))
@@ -1031,6 +1062,10 @@ class CanvasView(QGraphicsView):
             return True
         if tool == Tool.MEASURE:
             self._measure_click(pt)
+            return True
+        if tool == Tool.SURVEY_STAMP:
+            if self._floor is not None:
+                self.survey_stamp_requested.emit(float(pt.x()), float(pt.y()))
             return True
         if tool in (Tool.SELECT, Tool.ERASE):
             hit = self._hit_entity(pt)
@@ -2082,6 +2117,54 @@ class CanvasView(QGraphicsView):
         )
         item.setZValue(0.5)  # above floor_image (Z=0), below zones (Z=1)
         self._register_layer_item("cci", item)
+
+    # ------------------------------------------------------ v1.7 measured
+
+    def set_measured_points(self, points: list[dict], mode: str = "rssi") -> None:
+        """Render survey points as the "Measured" layer (view-state only).
+
+        ``points``: dicts with ``x_ft``, ``y_ft``, ``rssi_dbm`` and optional
+        ``residual_db`` / ``label``. ``mode`` "rssi" colours by the stepped
+        heatmap RSSI ramp; "residual" by the PuOr residual ramp (points with
+        no residual — excluded/unmapped — render hollow grey). Never touches
+        the RF dispatcher.
+        """
+        if mode not in ("rssi", "residual"):
+            raise ValueError(f"mode must be 'rssi' or 'residual', got {mode!r}")
+        for item in list(self._layer_items["measured"]):
+            self._scene.removeItem(item)
+        self._layer_items["measured"].clear()
+        self._measured_points = [dict(p) for p in points]
+        self._measured_mode = mode
+        r = _MEASURED_PX / 2.0
+        for p in self._measured_points:
+            item = QGraphicsEllipseItem(-r, -r, 2 * r, 2 * r)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            pen = QPen(QColor(30, 41, 59), 1)
+            pen.setCosmetic(True)
+            item.setPen(pen)
+            res = p.get("residual_db")
+            if mode == "residual" and res is None:
+                item.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+                pen.setColor(QColor(100, 116, 139))
+                item.setPen(pen)
+            elif mode == "residual":
+                item.setBrush(QBrush(QColor(*residual_color(res))))
+            else:
+                item.setBrush(QBrush(self._rssi_color(float(p["rssi_dbm"]))))
+            tip = [p.get("label") or "", f"measured {float(p['rssi_dbm']):.1f} dBm"]
+            if p.get("predicted_dbm") is not None:
+                tip.append(f"predicted {float(p['predicted_dbm']):.1f} dBm")
+            if res is not None:
+                tip.append(f"residual {res:+.1f} dB")
+            item.setToolTip("\n".join(t for t in tip if t))
+            item.setPos(float(p["x_ft"]), float(p["y_ft"]))
+            item.setZValue(15)  # above heatmap/CCI (0.5) and entities; below APs (20)
+            self._scene.addItem(item)
+            self._register_layer_item("measured", item)
+
+    def measured_points(self) -> list[dict]:
+        return [dict(p) for p in getattr(self, "_measured_points", [])]
 
     def clear_heatmap(self) -> None:
         for item in list(self._layer_items["heatmap"]):

@@ -225,6 +225,10 @@ class ProjectDesign:
     site_name: str = ""
     created_at: str = ""
     floors: list[FloorDesign] = field(default_factory=list)
+    #: v1.7 applied RF calibration (additive optional bundle key; see
+    #: ``rfbengine.survey.proposal_to_rf_calibration``). ``None`` = uncalibrated
+    #: catalog losses. Project-wide: material deltas are physical properties.
+    rf_calibration: Optional[dict] = None
 
 
 def effective_mounting_height(

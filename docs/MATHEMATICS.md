@@ -485,3 +485,81 @@ E = lam_cov * Σ_g w_g * max(0, tau_dbm - R_i*_g)^2      (coverage deficit)
   `dE > ~700*T` are rejected outright (exp underflow guard), i.e. SA behaves
   as stochastic descent on a typical floor. `t0`/`cooling` are config-tunable
   for larger floors. See the algo_opt.py module docstring.
+
+## 17. v1.7 RF calibration fit (`survey.py`)
+
+Fits per-(material, band) wall-loss corrections from measured RSSI. The
+propagation math is untouched (golden snapshot unchanged): calibration only
+supplies an override loss table via `compute_signal(..., material_losses=…)`.
+
+**Points.** Survey samples group by `(source, bssid, band, x, y)` with
+position rounded to 0.1 ft; a point's RSSI is the median of its samples.
+Every count below is in points. Repeated polls at a fixed sensor are one
+observation, not many.
+
+**Residual.** For a calibratable point `p` (BSSID mapped to an enabled AP
+whose radio on `p.band` is enabled, `p` on the floor):
+
+    r_p = measured_p − predicted_p
+
+`predicted_p` = nearest 1-ft cell `(⌊y⌋, ⌊x⌋)` of that (AP, band) slice of
+`compute_signal` with the RAW catalog losses. Deltas are always relative to
+`data/materials.json`, so re-fitting replaces a calibration rather than stacking on it.
+
+**Model.**
+
+    r_p = c_rx(p) + o_ap(p) − Σ_m n_{m,b}(p) · δ_{m,b} + ε_p
+
+- `n_{m,b}(p)` = proper crossings of material `m` on the segment AP → cell
+  centre `(⌊x⌋+0.5, ⌊y⌋+0.5)`. The scalar test mirrors `_ap_block` exactly:
+  `t1 ≠ 0`, `s1·s2 < 0`, `sign(t2) = −sign(t1)`. A count is therefore
+  exactly a crossing the heatmap charges. This includes the known obstacle
+  double-count (a ray through a rectangle crosses 2 edges), which is
+  deliberately not fixed here.
+- Because loss is additive per crossing, raising a material's loss by `δ`
+  lowers the prediction by exactly `n·δ`. The model is linear in `δ` as long
+  as the 0 dB floor below is not hit.
+- **Sign:** `δ > 0` ⇒ the material attenuates more than the catalog says.
+  Corrected loss = `max(0, catalog_{m,b} + δ_{m,b})`.
+- `c_rx` is one intercept per receiver (`source`). It absorbs receive gain:
+  Pi dongles and phones are not the 0 dBi receiver the model assumes.
+- `o_ap` is a per-AP offset that absorbs TX power or antenna error.
+
+**Solve.** Ridge with unpenalised intercepts:
+
+    min_b ‖X b − r‖² + λ ‖P b‖²,   P = diag(0 for c_rx, 1 otherwise)
+
+This is solved with `numpy.linalg.lstsq` on the augmented system
+`[X; √λ P] b = [r; 0]` (`survey.ridge_lambda`, default 1.0). Ridge shrinks
+the deltas slightly: with λ = 1 and about 50–100 points per column,
+expect a few percent of shrinkage.
+
+**Guards.**
+1. *Column exclusion.* A (material, band) column exists only with
+   ≥ `min_samples` (default 8) supporting points (points with `n > 0`). An AP
+   column likewise needs ≥ `min_samples` points. Absent columns have
+   delta/offset 0 and are reported as "insufficient samples". Columns are
+   excluded rather than zeroed after the solve, because zeroing would leave
+   the other coefficients fitted to a model that still contained them.
+2. *Clamp → fix → re-solve.* Any free coefficient past its bound
+   (`max_delta_db` 10 dB, `max_ap_offset_db` 6 dB) is clamped and fixed, and
+   the rest are re-solved. This repeats until nothing violates a bound, with
+   at most as many passes as there are columns.
+3. Deterministic: no RNG, sorted columns and points.
+
+**Applied vs diagnostic.** Only `δ` is applied (bundle `rf_calibration`,
+heatmap + CCI only). `c_rx` and `o_ap` are reported, never applied, because
+a client's receiver is not the survey sensor's.
+
+**Stats.**
+- `rmse_before`: residuals after removing each receiver's mean.
+- `rmse_fit`: residuals of the full model `X b`.
+- `rmse_applied`: points re-predicted through `compute_signal` with the
+  corrected losses, minus the per-receiver mean.
+- MAE is computed the same way for each, and per-band values are reported
+  too.
+- `rmse_before_raw` keeps the receiver bias in.
+
+**Limitation (user decision 2026-12-30).** Metrics, export and the SA
+optimizer still read the raw catalog, so the optimizer optimizes against
+uncalibrated losses.

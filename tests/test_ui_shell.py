@@ -247,9 +247,9 @@ def test_tool_palette_exclusive_group_tracks_canvas_tool():
     win = MainWindow()
     win.show()
     order = [t.value for t in Tool]  # pan, calibrate, wall, obstacle, zone,
-    # ap_place, measure, select, erase
+    # ap_place, measure, select, erase, survey_stamp (v1.7, appended last)
     assert order == ["pan", "calibrate", "wall", "obstacle", "zone",
-                     "ap_place", "measure", "select", "erase"]
+                     "ap_place", "measure", "select", "erase", "survey_stamp"]
     actions = [find_action(win, f"tool_{v}") for v in order]
     assert all(a.isCheckable() for a in actions)
 

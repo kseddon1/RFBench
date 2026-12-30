@@ -65,3 +65,16 @@ defaults:
         antenna_id: "omni_dipole_2dbi"
         channel: 5
         width_mhz: 20
+
+# v1.7: RF calibration from measured surveys (rfbengine/survey.py,
+# rfbui/survey_panel.py, tools/pull_wlanscope_survey.py). Counts are POINTS
+# (samples grouped by bssid/band/position), not raw polls.
+survey:
+  min_samples: 8          # points needed before a (material, band) delta or AP offset is fitted
+  max_delta_db: 10.0      # clamp per (material, band) loss delta
+  max_ap_offset_db: 6.0   # clamp per-AP offset (diagnostic only; never applied)
+  ridge_lambda: 1.0       # Tikhonov weight on deltas/offsets (intercept unpenalised)
+  fit_ap_offsets: true
+  poll_interval_s: 2.0    # wlanscope /state polling period
+  collection_window_s: 300
+  walk_dwell_s: 3.0       # walk-stamp dwell per click (mobile node)

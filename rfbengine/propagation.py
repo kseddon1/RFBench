@@ -405,7 +405,8 @@ def _ap_block(
 
 
 def compute_signal(
-    floor: FloorDesign, grid_ft_per_cell: float = 1.0
+    floor: FloorDesign, grid_ft_per_cell: float = 1.0,
+    material_losses: Optional[dict[str, dict[str, float]]] = None,
 ) -> np.ndarray:
     """Predicted RSSI tensor, float32 ``(grid_y, grid_x, num_radios)``.
 
@@ -414,6 +415,11 @@ def compute_signal(
     Grid derivation, signal model and wall-loss algorithm: see the module
     docstring. Raises ``ValueError`` on unknown material ids, unknown antenna
     ids, or channels the catalog rejects.
+
+    ``material_losses`` (v1.7) overrides the ``data/materials.json`` table
+    (same ``{material_id: {band: loss_db}}`` shape) — used for RF-calibrated
+    losses (``rfbengine.survey.calibrated_material_losses``). ``None`` = the
+    catalog, so default output (and the golden digest) is unchanged.
     """
     if not (grid_ft_per_cell > 0):
         raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
@@ -429,7 +435,8 @@ def compute_signal(
     if not radios:
         return out
 
-    material_losses = load_material_losses()
+    if material_losses is None:
+        material_losses = load_material_losses()
     antennas = load_antenna_patterns()
     catalog = ChannelCatalog.load(default_channels_path())
     segs_with_ids = floor_loss_segments(floor)
@@ -463,6 +470,7 @@ def compute_signal_dirty(
     floor: FloorDesign,
     dirty_region: tuple[int, int, int, int],
     grid_ft_per_cell: float = 1.0,
+    material_losses: Optional[dict[str, dict[str, float]]] = None,
 ) -> np.ndarray:
     """Partial recompute of a rectangular grid-index region (spec §9).
 
@@ -515,7 +523,8 @@ def compute_signal_dirty(
             f"0 <= x0 < x1 <= grid_x)"
         )
 
-    material_losses = load_material_losses()
+    if material_losses is None:
+        material_losses = load_material_losses()
     antennas = load_antenna_patterns()
     catalog = ChannelCatalog.load(default_channels_path())
     segs_with_ids = floor_loss_segments(floor)
@@ -610,7 +619,9 @@ CCI_DEFAULT_MIN_RSSI_DBM: float = -67.0
 def compute_cci(floor: FloorDesign, grid_ft_per_cell: float = 1.0,
                 min_rssi_dbm: float = CCI_DEFAULT_MIN_RSSI_DBM,
                 bands: Optional[Sequence[str]] = None,
-                rssi: Optional[np.ndarray] = None) -> np.ndarray:
+                rssi: Optional[np.ndarray] = None,
+                material_losses: Optional[dict[str, dict[str, float]]] = None,
+                ) -> np.ndarray:
     """Per-cell co-channel interference (CCI) score — float32 ``(grid_y, grid_x)``.
 
     Model (v1.5; deterministic and golden-frozen by test, like the signal path):
@@ -660,7 +671,8 @@ def compute_cci(floor: FloorDesign, grid_ft_per_cell: float = 1.0,
     if len(selected) < 2:
         return out
     if rssi is None:
-        rssi = compute_signal(floor, grid_ft_per_cell)  # (gy, gx, n) float32
+        rssi = compute_signal(floor, grid_ft_per_cell,
+                              material_losses=material_losses)  # (gy, gx, n) float32
     elif rssi.shape != (grid_y, grid_x, len(radios)):
         raise ValueError(
             f"rssi tensor shape {rssi.shape} != expected "
