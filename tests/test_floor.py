@@ -15,6 +15,7 @@ import sys
 import pytest
 
 from rfbengine.floor import (
+    BandConfig,
     CeilingZone,
     Obstacle,
     ProjectDesign,
@@ -157,7 +158,10 @@ class TestValidateFloor:
         assert any("rotation_deg" in p for p in problems)
 
     def test_band_enum_enforced(self, make_floor, make_ap):
-        floor = make_floor(aps=[make_ap(band="4")])
+        # Unknown band key in the per-band map is rejected by validation.
+        ap = make_ap()
+        ap.bands["4"] = BandConfig(enabled=True, antenna_id="", channel=1, width_mhz=20)
+        floor = make_floor(aps=[ap])
         problems = validate_floor(floor)
         assert any("band" in p for p in problems)
 

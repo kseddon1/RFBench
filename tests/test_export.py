@@ -35,10 +35,13 @@ import pytest
 from rfbengine import export as ex
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -57,11 +60,18 @@ def make_cal(sha: str = "a" * 64, fpp: float = 0.1) -> Calibration:
 
 def make_ap(ap_id: str = "ap-1", x_ft: float = 5.0, y_ft: float = 5.0,
             tx_power_dbm: float = 20.0, enabled: bool = True, **overrides) -> APRecord:
+    # Per-band radio model (spec §4): this fixture models a single-band AP on
+    # band "5" (channel 36, omni dipole); the other two bands are disabled.
+    # Mirrors rf_core_fixtures.make_ap_record so tensor[..., 0] is the radio.
+    bands = {b: BandConfig(enabled=False, antenna_id="",
+                            channel=DEFAULT_CHANNEL[b], width_mhz=20)
+             for b in VALID_BANDS}
+    bands["5"] = BandConfig(enabled=enabled, antenna_id="omni_dipole_2dbi",
+                             channel=36, width_mhz=20)
     fields = dict(
         id=ap_id, name=f"AP {ap_id}", enabled=enabled, x_ft=x_ft, y_ft=y_ft,
         mounting_height_ft=9.0, rotation_deg=0.0, pattern_plane="azimuth",
-        antenna_id="omni_dipole_2dbi",  # real id from data/antennas.json
-        band="5", channel=36, width_mhz=20, tx_power_dbm=tx_power_dbm,
+        bands=bands, tx_power_dbm=tx_power_dbm,
         spatial_streams=2, guard_interval_us=800, est_phy_mbps=0.0,
         channel_source="manual",
     )
@@ -190,7 +200,10 @@ def test_write_ap_schedule_csv_enabled_lowercase_bools(tmp_path):
     ex.write_ap_schedule_csv(project, path)
     rows = read_csv_rows(path)
     ei = rows[0].index("enabled")
-    assert {r[1]: r[ei] for r in rows[1:]} == {"on": "true", "off": "false"}
+    # Per-band model (spec §4): disabled APs are omitted from the schedule
+    # entirely, so only the enabled AP appears, with its bool cell lowercased
+    # to the string "true".
+    assert {r[1]: r[ei] for r in rows[1:]} == {"on": "true"}
 
 
 def test_write_floor_ap_csv_filters_by_floor_id(tmp_path):

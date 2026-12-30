@@ -81,6 +81,7 @@ import yaml
 from rfbengine.channels import ChannelCatalog, default_channels_path
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
     FloorDesign,
@@ -209,10 +210,28 @@ def _reconstruct(cls, data: Any):
     return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def _reconstruct_bands(raw: Any) -> dict[str, BandConfig]:
+    """Rebuild ``{band: BandConfig}`` from the asdict()-flattened snapshot mapping.
+
+    ``dataclasses.asdict`` flattens each ``BandConfig`` to a plain dict, so the
+    JSON round-trip loses the type; restore it here so ``ap.bands[band].enabled``
+    (and friends) work after a snapshot reload.
+    """
+    bands: dict[str, BandConfig] = {}
+    for band, bc in (raw or {}).items():
+        bands[str(band)] = BandConfig(**bc)
+    return bands
+
+
 def _floor_from_snapshot_dict(d: Any) -> FloorDesign:
     """Reconstruct a FloorDesign from a snapshot's floor payload (JSON round-trip)."""
     if not isinstance(d, dict):
         raise ValueError("snapshot payload: floor field must be a JSON object")
+    aps = []
+    for a in d.get("aps", []):
+        ap = _reconstruct(APRecord, a)
+        ap.bands = _reconstruct_bands(a.get("bands"))
+        aps.append(ap)
     return FloorDesign(
         floor_id=d["floor_id"],
         name=d["name"],
@@ -220,10 +239,18 @@ def _floor_from_snapshot_dict(d: Any) -> FloorDesign:
         walls=[_reconstruct(Wall, w) for w in d.get("walls", [])],
         obstacles=[_reconstruct(Obstacle, o) for o in d.get("obstacles", [])],
         ceiling_zones=[_reconstruct(CeilingZone, z) for z in d.get("ceiling_zones", [])],
-        aps=[_reconstruct(APRecord, a) for a in d.get("aps", [])],
+        aps=aps,
         view_state=_reconstruct(ViewState, d["view_state"]) if "view_state" in d else ViewState(),
         default_ceiling_height_ft=float(d.get("default_ceiling_height_ft", 10.0)),
     )
+
+
+def _first_enabled_band(ap: APRecord) -> Optional[str]:
+    """Return the first enabled band of *ap* (VALID_BANDS order), or None."""
+    for band in VALID_BANDS:
+        if ap.bands[band].enabled:
+            return band
+    return None
 
 
 def refresh_est_phy_mbps(ap: APRecord, snr_db: float) -> float:
@@ -231,15 +258,22 @@ def refresh_est_phy_mbps(ap: APRecord, snr_db: float) -> float:
 
     Recomputes the derived PHY estimate via
     :func:`rfbengine.metrics.estimate_phy_mbps` from the AP's current
-    ``band / width_mhz / spatial_streams / guard_interval_us`` and the
-    caller-supplied ``snr_db``. NEVER triggers an RF recompute — no tensor is
-    produced or consumed here. Callers that edit PHY-only fields (NSS, GI)
-    directly use this; the VLM proposal schema carries no PHY-only fields, so
-    the fit loop itself never needs it.
+    per-band width (first enabled band), ``spatial_streams / guard_interval_us``
+    and the caller-supplied ``snr_db``. NEVER triggers an RF recompute — no
+    tensor is produced or consumed here. Callers that edit PHY-only fields
+    (NSS, GI) directly use this; the VLM proposal schema carries no PHY-only
+    fields, so the fit loop itself never needs it.
+
+    Returns the est_phy_mbps value, or 0.0 when the AP has no enabled band.
     """
+    band = _first_enabled_band(ap)
+    if band is None:
+        ap.est_phy_mbps = 0.0
+        return 0.0
+    bc = ap.bands[band]
     ap.est_phy_mbps = estimate_phy_mbps(
-        str(ap.band),
-        int(ap.width_mhz),
+        band,
+        int(bc.width_mhz),
         int(ap.spatial_streams),
         int(ap.guard_interval_us),
         float(snr_db),
@@ -316,24 +350,33 @@ def validate_proposal(
                 break
 
     # 4. channel reassignments --------------------------------------------
+    # Entries are [ap_id, band, channel] (band selects which radio of the AP).
     for entry in proposal.channel_reassignments:
-        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-            issues.append(f"malformed channel_reassignment entry: {entry!r} (expected [ap_id, channel])")
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            issues.append(f"malformed channel_reassignment entry: {entry!r} (expected [ap_id, band, channel])")
             continue
         ap_id = str(entry[0])
-        channel = entry[1]
+        band = str(entry[1])
+        channel = entry[2]
         if ap_id not in by_id:
             issues.append(f"channel_reassignment references unknown AP id {ap_id!r}")
             continue
         ap = by_id[ap_id]
+        if band not in VALID_BANDS:
+            issues.append(f"channel_reassignment for {ap_id!r}: unknown band {band!r} (expected {VALID_BANDS})")
+            continue
+        bc = ap.bands[band]
+        if not bc.enabled:
+            issues.append(f"channel_reassignment for {ap_id!r}: band {band!r} is disabled on this AP")
+            continue
         if str(ap.channel_source) == "locked":
             issues.append(f"channel_reassignment targets locked AP {ap_id!r} (channel_source == 'locked'; spec §8)")
         elif ap_id in constraints.locked_ap_ids:
             issues.append(f"channel_reassignment targets locked AP {ap_id!r} (constraints.locked_ap_ids)")
-        if not catalog.is_valid(ap.band, channel, ap.width_mhz):
+        if not catalog.is_valid(band, channel, bc.width_mhz):
             issues.append(
-                f"channel_reassignment for {ap_id!r}: band {ap.band!r} channel {channel!r} "
-                f"width {ap.width_mhz} MHz is not valid in the catalog"
+                f"channel_reassignment for {ap_id!r} band {band!r}: channel {channel!r} "
+                f"width {bc.width_mhz} MHz is not valid in the catalog"
             )
 
     # 5. rotation range ---------------------------------------------------
@@ -643,10 +686,16 @@ class VLMFitLoop:
             ap = self._require_ap(by_id, entry, "rotation_change")
             ap.rotation_deg = float(entry[1])
         for entry in proposal.channel_reassignments:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+                continue  # malformed; validator already flagged it
             ap = self._require_ap(by_id, entry, "channel_reassignment")
+            band = str(entry[1])
+            channel = entry[2]
+            if band not in ap.bands or not ap.bands[band].enabled:
+                continue  # band not present/disabled; validator flagged
             if str(ap.channel_source) == "locked":
                 continue  # never reassign locked channels (spec §8)
-            ap.channel = entry[1]
+            ap.bands[band].channel = channel
             ap.channel_source = "optimizer"
         for entry in proposal.power_changes:
             ap = self._require_ap(by_id, entry, "power_change")

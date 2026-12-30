@@ -5,8 +5,9 @@ pinned 2026-12-26") and goal spec §5 / §11 / §13:
 
 - :func:`tx_power_w` implements spec §5 exactly:
   ``10 ** ((tx_power_dbm - 30) / 10)``.
-- :func:`ap_schedule_rows` emits ONE row per AP per floor with the pinned
-  column order (:data:`SCHEDULE_COLUMNS`). ``mounting_height_ft`` is the
+- :func:`ap_schedule_rows` emits ONE row per enabled (AP, band) radio per floor
+  with the pinned column order (:data:`SCHEDULE_COLUMNS`). Disabled bands and
+  disabled APs are omitted. ``mounting_height_ft`` is the
   EFFECTIVE zone-aware height via ``rfbengine.floor.effective_mounting_height``
   (the zone lock is computed on demand and NEVER written back into the AP
   record — spec §6).
@@ -50,6 +51,7 @@ from typing import Any, Callable, Optional, Sequence
 from rfbengine.floor import (
     FloorDesign,
     ProjectDesign,
+    VALID_BANDS,
     effective_mounting_height,
 )
 from rfbengine.metrics import metrics_packet
@@ -81,9 +83,9 @@ SCHEDULE_COLUMNS: tuple[str, ...] = (
     "ap_id",
     "name",
     "enabled",
+    "band",
     "x_ft",
     "y_ft",
-    "band",
     "channel",
     "width_mhz",
     "tx_power_dbm",
@@ -93,6 +95,7 @@ SCHEDULE_COLUMNS: tuple[str, ...] = (
     "mounting_height_ft",
     "est_phy_mbps",
     "channel_source",
+    "antenna_id",
 )
 
 
@@ -123,29 +126,36 @@ def ap_schedule_rows(project: ProjectDesign) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for floor in project.floors:
         for ap in floor.aps:
+            if not ap.enabled:
+                continue  # disabled AP: no radios on
             eff_ft, _zone_id = effective_mounting_height(
                 ap, floor.ceiling_zones, floor.default_ceiling_height_ft
             )
-            rows.append(
-                {
-                    "floor_id": floor.floor_id,
-                    "ap_id": ap.id,
-                    "name": ap.name,
-                    "enabled": bool(ap.enabled),
-                    "x_ft": float(ap.x_ft),
-                    "y_ft": float(ap.y_ft),
-                    "band": str(ap.band),
-                    "channel": ap.channel,
-                    "width_mhz": int(ap.width_mhz),
-                    "tx_power_dbm": float(ap.tx_power_dbm),
-                    "tx_power_w": tx_power_w(ap.tx_power_dbm),
-                    "spatial_streams": int(ap.spatial_streams),
-                    "guard_interval_us": int(ap.guard_interval_us),
-                    "mounting_height_ft": float(eff_ft),
-                    "est_phy_mbps": float(ap.est_phy_mbps),
-                    "channel_source": ap.channel_source,
-                }
-            )
+            for band in VALID_BANDS:
+                bc = ap.bands[band]
+                if not bc.enabled:
+                    continue  # disabled band: no radio on this band
+                rows.append(
+                    {
+                        "floor_id": floor.floor_id,
+                        "ap_id": ap.id,
+                        "name": ap.name,
+                        "enabled": True,
+                        "band": band,
+                        "x_ft": float(ap.x_ft),
+                        "y_ft": float(ap.y_ft),
+                        "channel": bc.channel,
+                        "width_mhz": int(bc.width_mhz),
+                        "tx_power_dbm": float(ap.tx_power_dbm),
+                        "tx_power_w": tx_power_w(ap.tx_power_dbm),
+                        "spatial_streams": int(ap.spatial_streams),
+                        "guard_interval_us": int(ap.guard_interval_us),
+                        "mounting_height_ft": float(eff_ft),
+                        "est_phy_mbps": float(ap.est_phy_mbps),
+                        "channel_source": ap.channel_source,
+                        "antenna_id": bc.antenna_id,
+                    }
+                )
     return rows
 
 

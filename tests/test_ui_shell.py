@@ -17,8 +17,8 @@ Covered per the pinned M5 contract:
 - Import Floor-Plan Image sets the floor image and does NOT invoke dispatcher
   callbacks (count unchanged).
 - export_action opens a MODELESS ExportDialog with the project set;
-  AlgorithmOptimizationPanel is docked in the LEFT area and engine_available
-  reflects the real engine (v1.6: replaces the v1.5 VLM panel).
+  AntennaManagerPanel and WallObstacleManagerPanel are docked in the LEFT area
+  (v1.6+: replaces the removed Algorithm Optimization tab).
 """
 
 import os
@@ -32,7 +32,8 @@ QDockWidget = None
 MainWindow = None
 Tool = None
 DirtyDispatcher = None
-AlgorithmOptimizationPanel = None
+AntennaManagerPanel = None
+WallObstacleManagerPanel = None
 QAction = None
 main_module = None  # rfbui.main — target for picker-helper monkeypatching
 
@@ -41,7 +42,7 @@ main_module = None  # rfbui.main — target for picker-helper monkeypatching
 def _qt():
     """Bind Qt + rfbui names into this module at runtime."""
     global Qt, QApplication, QDockWidget, MainWindow, Tool
-    global DirtyDispatcher, AlgorithmOptimizationPanel, QAction, main_module
+    global DirtyDispatcher, AntennaManagerPanel, WallObstacleManagerPanel, QAction, main_module
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtCore import Qt as _Qt
     from PyQt6.QtGui import QAction as _QA2
@@ -50,13 +51,15 @@ def _qt():
     from rfbui.canvas import Tool as _T
     from rfbui.dispatcher import DirtyDispatcher as _DD
     from rfbui.main import MainWindow as _MW
-    from rfbui.algo_panel import AlgorithmOptimizationPanel as _OP
+    from rfbui.antenna_panel import AntennaManagerPanel as _AMP
+    from rfbui.wall_obstacle_panel import WallObstacleManagerPanel as _WOMP
     import rfbui.main as _mm
 
     app = _QA.instance() or _QA([])
     Qt, QApplication, QDockWidget = _Qt, _QA, _QDW
     MainWindow, Tool = _MW, _T
-    DirtyDispatcher, AlgorithmOptimizationPanel = _DD, _OP
+    DirtyDispatcher = _DD
+    AntennaManagerPanel, WallObstacleManagerPanel = _AMP, _WOMP
     QAction, main_module = _QA2, _mm
     yield
 
@@ -178,13 +181,16 @@ def test_save_with_no_project_reports_nothing_to_save():
 def test_save_open_bundle_round_trip(tmp_path, monkeypatch):
     """Save via the shell's picker, open it back; geometry identical through
     bundle.py's own integrity checks (load_bundle enforces schema + sha)."""
-    from rfbengine.floor import APRecord
+    from rfbengine.floor import APRecord, BandConfig, VALID_BANDS
 
     source = make_project(make_floor("f1", "Floor 1"), make_floor("f2", "Floor 2"))
     source.floors[0].aps.append(APRecord(
         id="ap-x", name="AP X", enabled=True, x_ft=5.0, y_ft=5.0,
         mounting_height_ft=9.0, rotation_deg=0.0, pattern_plane="azimuth",
-        antenna_id="omni_dipole_2dbi", band="5", channel=36, width_mhz=20,
+        bands={b: BandConfig(enabled=(b == "5"),
+                             antenna_id=("omni_dipole_2dbi" if b == "5" else ""),
+                             channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+                             width_mhz=20) for b in VALID_BANDS},
         tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
         est_phy_mbps=0.0, channel_source="manual",
     ))
@@ -331,6 +337,49 @@ def test_import_image_sets_floor_image_and_never_dirties(tmp_path, monkeypatch):
     win.close()
 
 
+# ------------------------------------------------- import image → bundle restore
+
+
+def test_open_bundle_restores_imported_floor_plan(tmp_path, monkeypatch):
+    """Import an image, save the bundle, open it back in a fresh window: the
+    floor-plan image is restored without reimporting (spec §3 copy-on-import
+    restore path)."""
+    from rfbengine.bundle import get_floor_plan_bytes
+
+    png = make_png(tmp_path / "plan.png")
+    bundle = str(tmp_path / "roundtrip.wsurvey")
+
+    win = MainWindow()
+    win.show()
+    monkeypatch.setattr(main_module, "_pick_image_file", lambda parent=None: png)
+    find_action(win, "import_image_action").trigger()
+    QApplication.instance().processEvents()
+    assert win.project is not None
+    assert len(win.canvas._layer_items["floor_image"]) == 1
+    # bytes registered in the bundle asset store at import time
+    assert get_floor_plan_bytes(win.project, win.current_floor.floor_id) is not None
+
+    monkeypatch.setattr(
+        main_module, "_pick_save_bundle",
+        lambda parent=None, suggested="": bundle,
+    )
+    find_action(win, "save_bundle_as_action").trigger()
+    QApplication.instance().processEvents()
+    assert os.path.exists(bundle)
+    win.close()
+
+    # Open it back in a fresh window: image restored without reimporting.
+    win2 = MainWindow()
+    monkeypatch.setattr(main_module, "_pick_open_bundle", lambda parent=None: bundle)
+    find_action(win2, "open_bundle_action").trigger()
+    QApplication.instance().processEvents()
+
+    assert win2.project is not None
+    assert len(win2.canvas._layer_items["floor_image"]) == 1
+    assert get_floor_plan_bytes(win2.project, win2.current_floor.floor_id) is not None
+    win2.close()
+
+
 # ------------------------------------------------- export dialog / docks
 
 
@@ -359,9 +408,10 @@ def test_export_action_opens_modeless_dialog_with_project():
     win.close()
 
 
-def test_algo_panel_docked_left_and_tracks_floor_switch():
-    """v1.6 goal §5: ALL docks live in the LEFT area, tabified as one
-    sidebar: Layers / APs / Algorithm Optimization / Signal Strength."""
+def test_antenna_and_wall_obstacle_panels_docked_left():
+    """v1.6+: ALL docks live in the LEFT area, tabified as one
+    sidebar: Layers / APs / Antennas / Walls & Obstacles / Signal Strength.
+    The algorithmic optimization tab has been removed."""
     from rfbengine.floor import ProjectDesign
 
     f1, f2 = make_floor("f1", "Floor 1"), make_floor("f2", "Floor 2")
@@ -369,21 +419,17 @@ def test_algo_panel_docked_left_and_tracks_floor_switch():
     win.show()
     QApplication.instance().processEvents()
 
-    panel = win.algo_panel
-    assert isinstance(panel, AlgorithmOptimizationPanel)
-    assert isinstance(panel, QDockWidget)
-    assert win.dockWidgetArea(panel) == Qt.DockWidgetArea.LeftDockWidgetArea
+    ant_panel = win.antenna_panel
+    wo_panel = win.wall_obstacle_panel
+    assert isinstance(ant_panel, AntennaManagerPanel)
+    assert isinstance(wo_panel, WallObstacleManagerPanel)
+    assert isinstance(ant_panel, QDockWidget)
+    assert isinstance(wo_panel, QDockWidget)
+    assert win.dockWidgetArea(ant_panel) == Qt.DockWidgetArea.LeftDockWidgetArea
+    assert win.dockWidgetArea(wo_panel) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.ap_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.signal_dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert win.dockWidgetArea(win.findChild(QDockWidget, "layers_dock")) == \
         Qt.DockWidgetArea.LeftDockWidgetArea
-    # engine_available reflects the real engine module (rfbengine.algo_opt)
-    import rfbengine.algo_opt  # noqa: F401
 
-    assert panel.engine_available is True
-    assert panel._floor is f1
-
-    win.floor_combo.setCurrentIndex(1)
-    QApplication.instance().processEvents()
-    assert panel._floor is f2
     win.close()

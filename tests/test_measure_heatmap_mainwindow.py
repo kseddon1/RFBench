@@ -8,9 +8,12 @@ import pytest
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
+    DEFAULT_CHANNEL,
     FloorDesign,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
 )
 from rfbengine.propagation import compute_signal
@@ -68,6 +71,13 @@ def release(canvas, x, y):
 def make_floor():
     cal = Calibration(width_px=400, height_px=300, feet_per_pixel=0.25,
                       image_sha256="a" * 64)
+    # Per-band radio model (spec §4): single-band AP on "5" (ch36, omni);
+    # other bands disabled. Mirrors rf_core_fixtures.make_ap_record.
+    bands = {b: BandConfig(enabled=False, antenna_id="",
+                            channel=DEFAULT_CHANNEL[b], width_mhz=20)
+             for b in VALID_BANDS}
+    bands["5"] = BandConfig(enabled=True, antenna_id="omni_dipole_2dbi",
+                             channel=36, width_mhz=20)
     return FloorDesign(
         floor_id="f1", name="Floor 1", calibration=cal,
         view_state=ViewState(),
@@ -76,8 +86,7 @@ def make_floor():
                 id="ap-1", name="AP 1", enabled=True,
                 x_ft=50.0, y_ft=50.0, mounting_height_ft=10.0,
                 rotation_deg=0.0, pattern_plane="azimuth",
-                antenna_id="omni_dipole_2dbi", band="5", channel=36,
-                width_mhz=20, tx_power_dbm=20.0, spatial_streams=2,
+                bands=bands, tx_power_dbm=20.0, spatial_streams=2,
                 guard_interval_us=800, est_phy_mbps=0.0, channel_source="manual",
             )
         ],

@@ -51,11 +51,14 @@ from typing import Any, Optional
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     Obstacle,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -211,6 +214,24 @@ def _zone_from_dict(d: dict[str, Any]) -> CeilingZone:
     )
 
 
+def _band_config_to_dict(bc: BandConfig) -> dict[str, Any]:
+    return {
+        "enabled": bc.enabled,
+        "antenna_id": bc.antenna_id,
+        "channel": bc.channel,  # str | int per spec §4 — preserved as-is
+        "width_mhz": bc.width_mhz,
+    }
+
+
+def _band_config_from_dict(d: dict[str, Any], band: str) -> BandConfig:
+    return BandConfig(
+        enabled=bool(d.get("enabled", True)),
+        antenna_id=str(d.get("antenna_id", "")),
+        channel=d.get("channel", DEFAULT_CHANNEL[band]),
+        width_mhz=int(d.get("width_mhz", 20)),
+    )
+
+
 def _ap_to_dict(ap: APRecord) -> dict[str, Any]:
     return {
         "id": ap.id,
@@ -221,10 +242,8 @@ def _ap_to_dict(ap: APRecord) -> dict[str, Any]:
         "mounting_height_ft": ap.mounting_height_ft,
         "rotation_deg": ap.rotation_deg,
         "pattern_plane": ap.pattern_plane,
-        "antenna_id": ap.antenna_id,
-        "band": ap.band,
-        "channel": ap.channel,  # str | int per spec §4 — preserved as-is
-        "width_mhz": ap.width_mhz,
+        # Per-band radio config (v1.6+). One BandConfig per VALID_BANDS.
+        "bands": {band: _band_config_to_dict(bc) for band, bc in ap.bands.items()},
         "tx_power_dbm": ap.tx_power_dbm,
         "spatial_streams": ap.spatial_streams,
         "guard_interval_us": ap.guard_interval_us,
@@ -234,6 +253,33 @@ def _ap_to_dict(ap: APRecord) -> dict[str, Any]:
 
 
 def _ap_from_dict(d: dict[str, Any]) -> APRecord:
+    # Backward compatibility: old bundles (pre-v1.6) store a single
+    # antenna_id / band / channel / width_mhz on the AP. Migrate to per-band:
+    # the AP's band stays enabled with its antenna/channel/width; the other
+    # two bands are disabled.
+    bands: dict[str, BandConfig] = {}
+    if "bands" in d:
+        for band in VALID_BANDS:
+            bc_d = d["bands"].get(band)
+            if bc_d is not None:
+                bands[band] = _band_config_from_dict(bc_d, band)
+            else:
+                bands[band] = BandConfig(enabled=False)
+    else:
+        single_band = str(d.get("band", "5"))
+        single_ant = str(d.get("antenna_id", ""))
+        single_ch = d.get("channel", DEFAULT_CHANNEL.get(single_band, 1))
+        single_w = int(d.get("width_mhz", 20))
+        for band in VALID_BANDS:
+            if band == single_band:
+                bands[band] = BandConfig(
+                    enabled=True,
+                    antenna_id=single_ant,
+                    channel=single_ch,
+                    width_mhz=single_w,
+                )
+            else:
+                bands[band] = BandConfig(enabled=False)
     return APRecord(
         id=str(d["id"]),
         name=str(d["name"]),
@@ -243,10 +289,7 @@ def _ap_from_dict(d: dict[str, Any]) -> APRecord:
         mounting_height_ft=float(d["mounting_height_ft"]),
         rotation_deg=float(d["rotation_deg"]),
         pattern_plane=str(d["pattern_plane"]),
-        antenna_id=str(d["antenna_id"]),
-        band=str(d["band"]),
-        channel=d["channel"],
-        width_mhz=int(d["width_mhz"]),
+        bands=bands,
         tx_power_dbm=float(d["tx_power_dbm"]),
         spatial_streams=int(d["spatial_streams"]),
         guard_interval_us=int(d["guard_interval_us"]),

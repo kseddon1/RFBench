@@ -13,9 +13,11 @@ import pytest
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     FloorDesign,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
 )
 
@@ -96,7 +98,10 @@ def test_project_floor_switcher_wires_canvas_and_model():
     f2.aps.append(APRecord(
         id="ap-x", name="AP X", enabled=True, x_ft=5.0, y_ft=5.0,
         mounting_height_ft=9.0, rotation_deg=0.0, pattern_plane="azimuth",
-        antenna_id="omni_dipole_2dbi", band="5", channel=36, width_mhz=20,
+        bands={b: BandConfig(enabled=(b == "5"),
+                             antenna_id=("omni_dipole_2dbi" if b == "5" else ""),
+                             channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+                             width_mhz=20) for b in VALID_BANDS},
         tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
         est_phy_mbps=0.0, channel_source="manual",
     ))

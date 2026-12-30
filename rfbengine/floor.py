@@ -35,6 +35,7 @@ __all__ = [
     "VALID_OBSTACLE_TYPES",
     "TX_POWER_DBM_MIN",
     "TX_POWER_DBM_MAX",
+    "BandConfig",
     "Calibration",
     "Wall",
     "Obstacle",
@@ -48,18 +49,35 @@ __all__ = [
     "validate_project",
 ]
 
+#: Default channel per band when a band is enabled with no explicit channel.
+#: Pinned per the channel catalog (data/channels.json).
+DEFAULT_CHANNEL: dict[str, int] = {"2.4": 1, "5": 36, "6": 5}
+
 #: Enumerations pinned by goal spec §4 / §8.
 VALID_BANDS: tuple[str, ...] = ("2.4", "5", "6")
 VALID_WIDTHS_MHZ: tuple[int, ...] = (20, 40, 80, 160)
 VALID_GUARD_INTERVALS_US: tuple[int, ...] = (400, 800, 1600)
 VALID_PATTERN_PLANES: tuple[str, ...] = ("azimuth", "elevation")
 VALID_CHANNEL_SOURCES: tuple[str, ...] = ("manual", "optimizer", "locked")
-VALID_OBSTACLE_TYPES: tuple[str, ...] = ("stairs", "elevator", "rack", "other")
+#: Valid obstacle types. A list (not a tuple) so the wall/obstacle manager
+#: panel can register user-defined types at runtime; validation consults this
+#: list, so newly added types pass :func:`validate_floor` immediately.
+VALID_OBSTACLE_TYPES: list[str] = ["stairs", "elevator", "rack", "other"]
 
 #: Sane transmit-power bounds for an indoor AP (dBm). Wide enough for any
 #: regulatory indoor setting; used only to flag typos (e.g. 3000 dBm).
 TX_POWER_DBM_MIN: float = -100.0
 TX_POWER_DBM_MAX: float = 60.0
+
+
+def add_obstacle_type(type_id: str) -> None:
+    """Register a user-defined obstacle type so it passes validation.
+
+    No-op if ``type_id`` is already present. Intended for use by the
+    wall/obstacle manager panel when a user creates a new obstacle type.
+    """
+    if type_id not in VALID_OBSTACLE_TYPES:
+        VALID_OBSTACLE_TYPES.append(type_id)
 
 
 @dataclass
@@ -114,12 +132,47 @@ class CeilingZone:
 
 
 @dataclass
+class BandConfig:
+    """Per-band radio configuration for one AP (spec §4 multi-band AP model).
+
+    ``enabled`` selects whether this band's radio is active for propagation.
+    ``antenna_id`` of "" means isotropic (0 dBi, no pattern). ``channel`` and
+    ``width_mhz`` are validated against the channel catalog at UI/propagation
+    time; this module only checks they are the right shape/type.
+    """
+
+    enabled: bool = True
+    antenna_id: str = ""
+    channel: Any = None  # str | int per spec §4
+    width_mhz: int = 20
+
+
+def _default_bands() -> dict[str, BandConfig]:
+    """Build a full ``{band: BandConfig}`` map keyed by VALID_BANDS.
+
+    Every band starts enabled with its catalog-default channel and 20 MHz width,
+    antenna_id "" (isotropic). Callers override per-band as needed.
+    """
+    return {band: BandConfig(
+        enabled=True,
+        antenna_id="",
+        channel=DEFAULT_CHANNEL[band],
+        width_mhz=20,
+    ) for band in VALID_BANDS}
+
+
+@dataclass
 class APRecord:
     """One access point (spec §4 AP record fields, exactly).
 
     ``mounting_height_ft`` is the stored/edited value; the zone-locked
     EFFECTIVE height is computed by :func:`effective_mounting_height` and
     never written back into this record by engine code.
+
+    ``bands`` holds one :class:`BandConfig` per VALID_BANDS ("2.4", "5", "6").
+    Propagation creates one radio slice per (AP, band) where both the AP and
+    the band are enabled. tx_power_dbm / spatial_streams / guard_interval_us
+    are shared across all bands of the AP (per-AP, not per-band).
     """
 
     id: str
@@ -130,13 +183,10 @@ class APRecord:
     mounting_height_ft: float
     rotation_deg: float
     pattern_plane: str
-    antenna_id: str
-    band: str
-    channel: Any  # str | int per spec §4
-    width_mhz: int
     tx_power_dbm: float
     spatial_streams: int
     guard_interval_us: int
+    bands: dict[str, BandConfig] = field(default_factory=_default_bands)
     est_phy_mbps: float = 0.0  # computed by metrics.py, carried here only
     channel_source: str = "manual"
 
@@ -365,14 +415,38 @@ def validate_floor(floor: FloorDesign) -> list[str]:
             problems.append(
                 f"AP {ap.id!r} rotation_deg {ap.rotation_deg} outside 0..359"
             )
-        if ap.band not in VALID_BANDS:
+        # Per-band radio configuration (replaces the old single band/channel/width).
+        band_keys = set(ap.bands.keys())
+        unknown_bands = band_keys - set(VALID_BANDS)
+        if unknown_bands:
             problems.append(
-                f"AP {ap.id!r} band {ap.band!r} not in {VALID_BANDS}"
+                f"AP {ap.id!r} has unknown band(s) {sorted(unknown_bands)!r} "
+                f"(expected {VALID_BANDS})"
             )
-        if ap.width_mhz not in VALID_WIDTHS_MHZ:
+        missing_bands = set(VALID_BANDS) - band_keys
+        if missing_bands:
             problems.append(
-                f"AP {ap.id!r} width_mhz {ap.width_mhz} not in {VALID_WIDTHS_MHZ}"
+                f"AP {ap.id!r} missing band config(s) {sorted(missing_bands)!r} "
+                f"(expected all of {VALID_BANDS})"
             )
+        for band, bc in ap.bands.items():
+            if band not in VALID_BANDS:
+                continue  # already reported above
+            if not isinstance(bc.enabled, bool):
+                problems.append(
+                    f"AP {ap.id!r} band {band!r} enabled must be bool, "
+                    f"got {type(bc.enabled).__name__}"
+                )
+            if not isinstance(bc.antenna_id, str):
+                problems.append(
+                    f"AP {ap.id!r} band {band!r} antenna_id must be a string, "
+                    f"got {type(bc.antenna_id).__name__}"
+                )
+            if bc.width_mhz not in VALID_WIDTHS_MHZ:
+                problems.append(
+                    f"AP {ap.id!r} band {band!r} width_mhz {bc.width_mhz} not in "
+                    f"{VALID_WIDTHS_MHZ}"
+                )
         if not (TX_POWER_DBM_MIN <= ap.tx_power_dbm <= TX_POWER_DBM_MAX):
             problems.append(
                 f"AP {ap.id!r} tx_power_dbm {ap.tx_power_dbm} outside sane bounds "

@@ -3,19 +3,24 @@
 Signal model (pinned; frozen by the golden-snapshot test in
 tests/test_propagation.py — same input -> bitwise-identical output)
 --------------------------------------------------------------------
-For every ENABLED AP ``k`` (in ``floor.aps`` order; disabled APs produce NO
-radio slice) and every grid cell ``(i, j)``::
+For every ENABLED AP ``k`` and every ENABLED band ``b`` of that AP
+(in ``floor.aps`` order, then VALID_BANDS order; disabled APs and disabled
+bands produce NO radio slice) and every grid cell ``(i, j)``::
 
     rssi_dbm = tx_power_dbm + pattern_gain_dbi(angle) - FSPL(d) - wall_loss_db
 
+* ``num_radios`` = count of enabled (AP, band) pairs, i.e. one slice per active
+  radio. An AP with all 3 bands enabled contributes 3 slices; an AP with only
+  5 GHz enabled contributes 1.
 * **FSPL** mirrors ``geometry.fspl_db`` exactly, evaluated vectorized with the
   same float64 association: ``20*log10(d_m) + 20*log10(f_MHz) - 27.55`` with
   ``d_m = max(d_ft, FSPL_DISTANCE_EPS_FT) * FT_PER_M`` (1 ft = 0.3048 m, the
-  only metre-facing conversion, spec §5). ``f_MHz`` is the AP's channel center
-  frequency resolved through the channel-catalog authority
+  only metre-facing conversion, spec §5). ``f_MHz`` is the band-qualified
+  channel center frequency resolved through the channel-catalog authority
   (``ChannelCatalog.resolve((band, channel))``); unknown/ambiguous ids raise
   ``ValueError`` there (spec §8 — catalog is the channel authority).
-* **Antenna pattern** (azimuth, 2-D scope): ``beamwidth_deg is None`` ->
+* **Antenna pattern** (azimuth, 2-D scope): per-band ``antenna_id`` from the
+  AP's :class:`~rfbengine.floor.BandConfig`. ``beamwidth_deg is None`` ->
   isotropic, constant ``gain_dbi``. Otherwise a sector pattern rotated by the
   AP ``rotation_deg``: cells whose azimuth from the AP lies within
   ``±beamwidth_deg/2`` of the bore-sight get the main-lobe gain ``gain_dbi``;
@@ -25,7 +30,8 @@ radio slice) and every grid cell ``(i, j)``::
   metadata only — elevation patterns are NOT in v1.4 math (spec §2/§4, 2-D
   indoor scope); the azimuth pattern is applied regardless of ``pattern_plane``.
 * **Wall/obstacle loss**: per-crossing dB from ``data/materials.json``
-  ``loss_db`` keyed by band ("2.4"/"5"/"6") — see algorithm below.
+  ``loss_db`` keyed by band ("2.4"/"5"/"6") — see algorithm below. Each radio
+  slice uses its own band's loss table entry.
 
 Wall/obstacle loss algorithm (CHOSEN; deterministic)
 ----------------------------------------------------
@@ -92,13 +98,14 @@ from typing import Optional, Sequence
 import numpy as np
 
 from rfbengine.geometry import FSPL_DISTANCE_EPS_FT, FT_PER_M
-from rfbengine.floor import APRecord, FloorDesign, Obstacle, Wall
+from rfbengine.floor import APRecord, FloorDesign, Obstacle, VALID_BANDS, Wall
 from rfbengine.channels import ChannelCatalog, default_channels_path
 
 __all__ = [
     "compute_signal",
     "compute_signal_dirty",
     "compute_cci",
+    "ap_signal_block",
     "CCI_DEFAULT_MIN_RSSI_DBM",
     "grid_dims",
     "floor_loss_segments",
@@ -304,9 +311,13 @@ def _band_loss(material_losses: dict[str, dict[str, float]], mid: str, band: str
     return float(losses[band])
 
 
-def _resolve_ap_freq(ap: APRecord, catalog: ChannelCatalog) -> float:
-    """Center frequency (MHz) of the AP's band-qualified channel (spec §8)."""
-    _band, center = catalog.resolve((str(ap.band), ap.channel))
+def _resolve_band_freq(ap: APRecord, band: str, catalog: ChannelCatalog) -> float:
+    """Center frequency (MHz) of the AP's band-qualified channel (spec §8).
+
+    Resolves ``(band, bc.channel)`` for the given band's BandConfig.
+    """
+    bc = ap.bands[band]
+    _b, center = catalog.resolve((band, bc.channel))
     return float(center)
 
 
@@ -398,19 +409,24 @@ def compute_signal(
 ) -> np.ndarray:
     """Predicted RSSI tensor, float32 ``(grid_y, grid_x, num_radios)``.
 
-    ``num_radios`` = count of ENABLED APs in ``floor.aps`` order (disabled APs
-    produce no slice). Grid derivation, signal model and wall-loss algorithm:
-    see the module docstring. Raises ``ValueError`` on unknown material ids,
-    unknown antenna ids, or channels the catalog rejects (ambiguous plain
-    numbers are resolved band-qualified here, so cross-band collisions such as
-    6 GHz ch 1 vs 2.4 GHz ch 1 never arise inside this function).
+    ``num_radios`` = count of enabled (AP, band) pairs in ``floor.aps`` order,
+    then VALID_BANDS order (disabled APs and disabled bands produce no slice).
+    Grid derivation, signal model and wall-loss algorithm: see the module
+    docstring. Raises ``ValueError`` on unknown material ids, unknown antenna
+    ids, or channels the catalog rejects.
     """
     if not (grid_ft_per_cell > 0):
         raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
     grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
     enabled = [ap for ap in floor.aps if ap.enabled]
-    out = np.empty((grid_y, grid_x, len(enabled)), dtype=np.float32)
-    if not enabled:
+    # Build the radio list: one (ap, band) per enabled band of each enabled AP.
+    radios: list[tuple[APRecord, str]] = []
+    for ap in enabled:
+        for band in VALID_BANDS:
+            if ap.bands[band].enabled:
+                radios.append((ap, band))
+    out = np.empty((grid_y, grid_x, len(radios)), dtype=np.float32)
+    if not radios:
         return out
 
     material_losses = load_material_losses()
@@ -423,17 +439,18 @@ def compute_signal(
                 f"unknown material_id {mid!r}; available: {sorted(material_losses)}"
             )
 
-    for k, ap in enumerate(enabled):
+    for k, (ap, band) in enumerate(radios):
+        bc = ap.bands[band]
         pattern = None
-        if ap.antenna_id:
-            pattern = antennas.get(ap.antenna_id)
+        if bc.antenna_id:
+            pattern = antennas.get(bc.antenna_id)
             if pattern is None:
                 raise ValueError(
-                    f"unknown antenna_id {ap.antenna_id!r} for AP {ap.id!r}; "
-                    f"available: {sorted(antennas)}"
+                    f"unknown antenna_id {bc.antenna_id!r} for AP {ap.id!r} "
+                    f"band {band!r}; available: {sorted(antennas)}"
                 )
-        freq_mhz = _resolve_ap_freq(ap, catalog)
-        segs = [(seg5[:4], _band_loss(material_losses, seg5[4], str(ap.band)))
+        freq_mhz = _resolve_band_freq(ap, band, catalog)
+        segs = [(seg5[:4], _band_loss(material_losses, seg5[4], band))
                 for seg5 in segs_with_ids]
         block = _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y,
                           float(grid_ft_per_cell))
@@ -459,7 +476,8 @@ def compute_signal_dirty(
 
     Raises ``ValueError`` on a malformed/out-of-range region, or on a tensor
     whose shape does not match the floor grid (stale-tensor guard: an AP count
-    change means ``num_radios`` changed = full recompute, spec §9).
+    or per-band enable change means ``num_radios`` changed = full recompute,
+    spec §9).
     """
     if not (grid_ft_per_cell > 0):
         raise ValueError(f"grid_ft_per_cell must be > 0, got {grid_ft_per_cell!r}")
@@ -467,11 +485,13 @@ def compute_signal_dirty(
         raise ValueError(f"tensor must be 3-D (grid_y, grid_x, num_radios), "
                          f"got shape {tensor.shape}")
     grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
-    n_enabled = sum(1 for ap in floor.aps if ap.enabled)
+    enabled = [ap for ap in floor.aps if ap.enabled]
+    # Count enabled (AP, band) radios: one slice per active band of each AP.
+    n_enabled = sum(1 for ap in enabled for band in VALID_BANDS if ap.bands[band].enabled)
     if tensor.shape[2] != n_enabled:
         raise ValueError(
-            f"tensor radio dim {tensor.shape[2]} != enabled AP count "
-            f"{n_enabled}; AP count change requires a full recompute (spec §9)"
+            f"tensor radio dim {tensor.shape[2]} != enabled radio count "
+            f"{n_enabled}; radio count change requires a full recompute (spec §9)"
         )
     if tensor.shape[0] != grid_y or tensor.shape[1] != grid_x:
         raise ValueError(
@@ -507,23 +527,78 @@ def compute_signal_dirty(
 
     out = np.array(tensor, copy=True)
     cell = float(grid_ft_per_cell)
-    for k, ap in enumerate(floor.aps):
+    k = 0
+    for ap in floor.aps:
         if not ap.enabled:
             continue
-        pattern = None
-        if ap.antenna_id:
-            pattern = antennas.get(ap.antenna_id)
-            if pattern is None:
-                raise ValueError(
-                    f"unknown antenna_id {ap.antenna_id!r} for AP {ap.id!r}; "
-                    f"available: {sorted(antennas)}"
-                )
-        freq_mhz = _resolve_ap_freq(ap, catalog)
-        segs = [(seg5[:4], _band_loss(material_losses, seg5[4], str(ap.band)))
-                for seg5 in segs_with_ids]
-        block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell)
-        out[y0:y1, x0:x1, k] = block
+        for band in VALID_BANDS:
+            if not ap.bands[band].enabled:
+                continue
+            bc = ap.bands[band]
+            pattern = None
+            if bc.antenna_id:
+                pattern = antennas.get(bc.antenna_id)
+                if pattern is None:
+                    raise ValueError(
+                        f"unknown antenna_id {bc.antenna_id!r} for AP {ap.id!r} "
+                        f"band {band!r}; available: {sorted(antennas)}"
+                    )
+            freq_mhz = _resolve_band_freq(ap, band, catalog)
+            segs = [(seg5[:4], _band_loss(material_losses, seg5[4], band))
+                    for seg5 in segs_with_ids]
+            block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell)
+            out[y0:y1, x0:x1, k] = block
+            k += 1
     return out
+
+
+def ap_signal_block(
+    ap: APRecord,
+    band: str,
+    material_losses: dict[str, dict[str, float]],
+    antennas: dict[str, AntennaPattern],
+    catalog: ChannelCatalog,
+    segs_with_ids: list[Segment],
+    cell: float = 1.0,
+    grid_y: int | None = None,
+    grid_x: int | None = None,
+) -> np.ndarray:
+    """Float64 RSSI block for one enabled (AP, band) radio using precomputed
+    floor context.
+
+    Resolves the band-qualified center frequency via the channel catalog, looks
+    up the band's antenna pattern, and assembles per-band wall-loss segments,
+    then delegates to the pinned vectorized block computation (:func:`_ap_block`).
+
+    The initial full tensor can be built by calling this once per enabled
+    (AP, band) radio; the optimizer reuses it for incremental single-radio
+    updates so a proposal that moves only one AP costs O(segments * cells)
+    instead of O(k * segments * cells). All material/antenna/channel validation
+    happens here (same errors as :func:`compute_signal`).
+    """
+    freq_mhz = _resolve_band_freq(ap, band, catalog)
+
+    pattern: Optional[AntennaPattern] = None
+    bc = ap.bands[band]
+    if bc.antenna_id:
+        pattern = antennas.get(bc.antenna_id)
+        if pattern is None:
+            raise ValueError(
+                f"unknown antenna_id {bc.antenna_id!r} for AP {ap.id!r} "
+                f"band {band!r}; available: {sorted(antennas)}"
+            )
+
+    segs = [
+        (seg5[:4], _band_loss(material_losses, seg5[4], band))
+        for seg5 in segs_with_ids
+    ]
+
+    if grid_x is None:
+        grid_x = 0
+    if grid_y is None:
+        grid_y = 0
+
+    return _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y, cell)
 
 
 #: Default per-cell RSSI floor (dBm) for :func:`compute_cci` contention.
@@ -533,7 +608,9 @@ CCI_DEFAULT_MIN_RSSI_DBM: float = -67.0
 
 
 def compute_cci(floor: FloorDesign, grid_ft_per_cell: float = 1.0,
-                min_rssi_dbm: float = CCI_DEFAULT_MIN_RSSI_DBM) -> np.ndarray:
+                min_rssi_dbm: float = CCI_DEFAULT_MIN_RSSI_DBM,
+                bands: Optional[Sequence[str]] = None,
+                rssi: Optional[np.ndarray] = None) -> np.ndarray:
     """Per-cell co-channel interference (CCI) score — float32 ``(grid_y, grid_x)``.
 
     Model (v1.5; deterministic and golden-frozen by test, like the signal path):
@@ -550,25 +627,59 @@ def compute_cci(floor: FloorDesign, grid_ft_per_cell: float = 1.0,
     - Cell score = sum of ``f_ij`` over pairs where BOTH APs cover that cell.
       Accumulated in float64 in fixed pair order, cast to float32 once.
     - Fewer than two enabled APs -> all zeros. Disabled APs never contribute.
+    - ``bands`` (optional): restrict to pairs whose BOTH radios are on one of
+      these bands. ``None`` = all bands (the frozen default). Because overlap is
+      computed from center frequency +/- width/2, cross-band pairs are 0.0, so
+      the all-band score equals the sum of the single-band scores.
+    - ``rssi`` (optional): a precomputed :func:`compute_signal` tensor for the
+      same floor/grid, so callers computing several band views reuse one
+      propagation pass. Its radio dim must match the enabled-radio count.
 
     Raises the same ``ValueError`` as :func:`compute_signal` for unknown
     materials/antennas/channels (validation is shared, not duplicated).
     """
     grid_y, grid_x = grid_dims(floor, grid_ft_per_cell)
     out = np.zeros((grid_y, grid_x), dtype=np.float32)
-    enabled = [ap for ap in floor.aps if ap.enabled]
-    if len(enabled) < 2:
+    if bands is not None:
+        unknown = set(bands) - set(VALID_BANDS)
+        if unknown:
+            raise ValueError(f"unknown band(s) {sorted(unknown)!r}; expected {VALID_BANDS}")
+        wanted = set(bands)
+    else:
+        wanted = set(VALID_BANDS)
+    # Build the radio list: one (ap, band) per enabled band of each enabled AP.
+    # Indices into this FULL list address the rssi tensor's radio dimension.
+    radios: list[tuple[APRecord, str]] = []
+    for ap in floor.aps:
+        if not ap.enabled:
+            continue
+        for band in VALID_BANDS:
+            if ap.bands[band].enabled:
+                radios.append((ap, band))
+    selected = [k for k, (_ap, band) in enumerate(radios) if band in wanted]
+    if len(selected) < 2:
         return out
-    rssi = compute_signal(floor, grid_ft_per_cell)  # (gy, gx, n) float32
+    if rssi is None:
+        rssi = compute_signal(floor, grid_ft_per_cell)  # (gy, gx, n) float32
+    elif rssi.shape != (grid_y, grid_x, len(radios)):
+        raise ValueError(
+            f"rssi tensor shape {rssi.shape} != expected "
+            f"{(grid_y, grid_x, len(radios))}; stale tensor"
+        )
     catalog = ChannelCatalog.load(default_channels_path())
     acc = np.zeros((grid_y, grid_x), dtype=np.float64)
-    n = len(enabled)
-    for i in range(n):
-        for j in range(i + 1, n):
-            a, b = enabled[i], enabled[j]
+    n = len(selected)
+    for si in range(n):
+        i = selected[si]
+        a, a_band = radios[i]
+        a_bc = a.bands[a_band]
+        for sj in range(si + 1, n):
+            j = selected[sj]
+            b, b_band = radios[j]
+            b_bc = b.bands[b_band]
             frac = catalog.overlap_fraction(
-                (str(a.band), a.channel), a.width_mhz,
-                (str(b.band), b.channel), b.width_mhz,
+                (a_band, a_bc.channel), a_bc.width_mhz,
+                (b_band, b_bc.channel), b_bc.width_mhz,
             )
             if frac <= 0.0:
                 continue

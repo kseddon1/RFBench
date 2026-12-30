@@ -17,7 +17,7 @@ import math
 import numpy as np
 import pytest
 
-from rfbengine.floor import Wall
+from rfbengine.floor import VALID_BANDS, Wall
 from rfbengine.geometry import FT_PER_M
 from rfbengine.metrics import (
     ETA_PLANNING,
@@ -130,7 +130,8 @@ def test_per_ap_order_and_fields():
     assert [s.ap_id for s in pkt.per_ap] == ["ap-g1", "ap-g2", "ap-g3"]
     for s, ap in zip(pkt.per_ap, [a for a in floor.aps if a.enabled]):
         assert s.position_ft == (float(ap.x_ft), float(ap.y_ft))
-        assert s.channel == ap.channel
+        enabled_band = next(b for b in VALID_BANDS if ap.bands[b].enabled)
+        assert s.channel == ap.bands[enabled_band].channel
         assert s.tx_power_dbm == pytest.approx(ap.tx_power_dbm)
 
 

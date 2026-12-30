@@ -7,23 +7,22 @@ spec §9 trigger table:
 - **Tensor-dirty** (full-floor recompute, ``region=None`` from the model, since
   an AP radio slice spans the whole grid): ``enabled`` (num_radios dimension
   change), ``x_ft``/``y_ft`` (geometry), ``mounting_height_ft`` (geometry, when
-  not zone-locked), ``rotation_deg``, ``pattern_plane``, ``antenna_id``,
-  ``band``/``channel``/``width_mhz``, ``tx_power_dbm``.
+  not zone-locked), ``rotation_deg``, ``pattern_plane``, ``tx_power_dbm``.
 - **PHY-only dirty**: ``spatial_streams``, ``guard_interval_us`` — no RF
   recompute; only ``est_phy_mbps`` estimates are refreshed (when an SNR
   provider is supplied).
 - **Never dirty**: ``name`` (label only). Visibility/view-state changes are not
   model edits at all (see ``DirtyDispatcher.mark_view_state_changed``).
 
-Channel authority (spec §8): channel edits validate against
-``ChannelCatalog.is_valid`` (band-aware). A plain-number channel id that is
-ambiguous across bands is rejected with a validation message telling the user to
-band-qualify it (``"band:channel"``) — the catalog contract raises on ambiguity
-and we surface that, never guessing.
+Per-band radio config (``antenna_id`` / band / ``channel`` / ``width_mhz``) is
+NOT edited here: it lives in ``APRecord.bands[band]`` and is edited per-band in
+the canvas AP properties dialog (rfbui.canvas._APPropsDialog / _BandRadio
+Controls), which routes through the dispatcher itself.
 
 ``bulk_edit(ops)`` applies a batch as ONE ``QUndoCommand``: heights respect
-zone locks (skips counted), channel assignment skips ``channel_source ==
-"locked"`` APs (counted), and undo restores the prior state byte-identically.
+zone locks (skips counted), and undo restores the prior state byte-identically.
+Per-band radio ops (antenna / band / width / channel) are not bulk-editable in
+this model.
 """
 
 from __future__ import annotations
@@ -35,13 +34,11 @@ from typing import Any, Callable, Optional
 from PyQt6.QtCore import QModelIndex, QAbstractTableModel, Qt, pyqtSignal
 from PyQt6.QtGui import QUndoCommand, QUndoStack
 
-from rfbengine.channels import ChannelCatalog, load_default_catalog
 from rfbengine.floor import (
     TX_POWER_DBM_MAX,
     TX_POWER_DBM_MIN,
     VALID_BANDS,
     VALID_GUARD_INTERVALS_US,
-    VALID_WIDTHS_MHZ,
     APRecord,
     FloorDesign,
     effective_mounting_height,
@@ -50,22 +47,28 @@ from rfbengine.metrics import estimate_phy_mbps
 
 from rfbui.dispatcher import DirtyDispatcher
 
-__all__ = ["APTableModel", "BULK_OP_NAMES"]
+__all__ = ["APTableModel", "BULK_OP_NAMES", "BAND_COLUMNS"]
 
 #: Column order (spec §8 core fields). Index constants below refer to these.
+#:
+#: Per-band radio config (antenna_id / band / channel / width_mhz) lives in
+#: ``APRecord.bands[band]`` and is edited per-band in the canvas AP properties
+#: dialog (rfbui.canvas._APPropsDialog / _BandRadioControls), not as table
+#: columns. This model exposes AP-level fields plus one user-checkable
+#: on/off column per band (``band_2.4`` / ``band_5`` / ``band_6``) toggling
+#: ``APRecord.bands[band].enabled`` — undoable, tensor-dirty.
+BAND_COLUMNS: dict[str, str] = {f"band_{b}": b for b in VALID_BANDS}
+
 COLUMNS: tuple[str, ...] = (
     "id",
     "name",
     "enabled",
+    *BAND_COLUMNS,
     "x_ft",
     "y_ft",
     "mounting_height_ft",
     "rotation_deg",
     "pattern_plane",
-    "antenna_id",
-    "band",
-    "channel",
-    "width_mhz",
     "tx_power_dbm",
     "spatial_streams",
     "guard_interval_us",
@@ -79,15 +82,12 @@ _HEADERS: tuple[str, ...] = (
     "AP ID",
     "Name",
     "Enabled",
+    *(f"{b} GHz" for b in VALID_BANDS),
     "X (ft)",
     "Y (ft)",
     "Mount H (ft)",
     "Rotation (deg)",
     "Pattern Plane",
-    "Antenna",
-    "Band",
-    "Channel",
-    "Width (MHz)",
     "Tx Power",
     "NSS",
     "GI (us)",
@@ -96,17 +96,15 @@ _HEADERS: tuple[str, ...] = (
 )
 
 #: Bulk op kinds accepted by :meth:`APTableModel.bulk_edit`.
+#: Per-band radio ops (antenna / band / width / channel) are NOT bulk-editable
+#: here — they live in the canvas AP properties dialog — so they are absent.
 BULK_OP_NAMES: tuple[str, ...] = (
     "height",
     "rotation",
     "pattern_plane",
-    "antenna",
     "tx_power",
-    "band",
-    "width",
     "nss",
     "gi",
-    "channel",
 )
 
 #: Columns whose edits are PHY-only dirty (spec §9 row 2).
@@ -129,6 +127,18 @@ def _as_float(value: Any) -> Optional[float]:
     return f
 
 
+def _as_checked(value: Any) -> bool:
+    """CheckStateRole values arrive as Qt.CheckState, its int value, or bool."""
+    if isinstance(value, Qt.CheckState):
+        return value == Qt.CheckState.Checked
+    if isinstance(value, bool):
+        return value
+    try:
+        return int(value) == Qt.CheckState.Checked.value
+    except (TypeError, ValueError):
+        return bool(value)
+
+
 def _as_int(value: Any) -> Optional[int]:
     f = _as_float(value)
     if f is None or f != int(f):
@@ -147,8 +157,6 @@ class APTableModel(QAbstractTableModel):
         self._stack = stack
         self._dispatcher = dispatcher
         self._floor: Optional[FloorDesign] = None
-        self._catalog = load_default_catalog()
-        self._catalog_bands = set(self._catalog.bands)
         #: Validation messages from rejected edits (also emitted as a signal).
         self.validation_errors: list[str] = []
         #: Tx power display policy: "dbm" | "w" | "both" (spec §8 unit policy).
@@ -217,6 +225,20 @@ class APTableModel(QAbstractTableModel):
         if ap is None:
             return None
 
+        if col in BAND_COLUMNS:
+            bc = ap.bands[BAND_COLUMNS[col]]
+            if role == int(Qt.ItemDataRole.CheckStateRole):
+                return Qt.CheckState.Checked if bc.enabled else Qt.CheckState.Unchecked
+            if role == int(Qt.ItemDataRole.EditRole):
+                return bool(bc.enabled)
+            if role == int(Qt.ItemDataRole.ToolTipRole):
+                state = "on" if bc.enabled else "off"
+                return (f"{BAND_COLUMNS[col]} GHz radio {state}: ch {bc.channel}, "
+                        f"{bc.width_mhz} MHz, antenna {bc.antenna_id or 'isotropic'}")
+            if role == int(Qt.ItemDataRole.DisplayRole):
+                return f"ch {bc.channel}" if bc.enabled else ""
+            return None
+
         if role in (int(Qt.ItemDataRole.DisplayRole), int(Qt.ItemDataRole.EditRole), int(Qt.ItemDataRole.ToolTipRole)):
             if col == "tx_power_dbm":
                 if role == int(Qt.ItemDataRole.DisplayRole):
@@ -258,6 +280,8 @@ class APTableModel(QAbstractTableModel):
         col = COLUMNS[index.column()]
         if col in _READ_ONLY_COLUMNS:
             return base
+        if col in BAND_COLUMNS:
+            return base | Qt.ItemFlag.ItemIsUserCheckable
         if col == "mounting_height_ft":
             ap = self._floor.aps[index.row()]
             _, zone_id = self.zone_lock(ap)
@@ -266,11 +290,15 @@ class APTableModel(QAbstractTableModel):
         return base | Qt.ItemFlag.ItemIsEditable
 
     def setData(self, index: QModelIndex, value: Any, role: int = int(Qt.ItemDataRole.EditRole)) -> bool:
-        if not index.isValid() or role != int(Qt.ItemDataRole.EditRole):
-            return False
-        if self._floor is None:
+        if not index.isValid() or self._floor is None:
             return False
         col = COLUMNS[index.column()]
+        if col in BAND_COLUMNS and role in (int(Qt.ItemDataRole.CheckStateRole),
+                                            int(Qt.ItemDataRole.EditRole)):
+            ap = self._floor.aps[index.row()]
+            return self.set_band_enabled(ap, BAND_COLUMNS[col], _as_checked(value))
+        if role != int(Qt.ItemDataRole.EditRole):
+            return False
         if col in _READ_ONLY_COLUMNS:
             self._reject(f"{col} is read-only")
             return False
@@ -295,6 +323,33 @@ class APTableModel(QAbstractTableModel):
         bottom = self.index(index.row(), len(COLUMNS) - 1)
         self.dataChanged.emit(top, bottom, [int(Qt.ItemDataRole.DisplayRole), int(Qt.ItemDataRole.EditRole)])
         return True
+
+    # ------------------------------------------------------------------ per-band on/off
+
+    def set_band_enabled(self, ap: APRecord, band: str, enabled: bool) -> bool:
+        """Turn one band radio of ``ap`` on/off as an undoable command.
+
+        Changes the num_radios dimension => tensor-dirty, full recompute.
+        Returns False (no command pushed) when the value is unchanged.
+        """
+        if band not in VALID_BANDS:
+            self._reject(f"unknown band {band!r}; expected one of {VALID_BANDS}")
+            return False
+        if bool(ap.bands[band].enabled) == bool(enabled):
+            return False
+        self._stack.push(_BandToggleCommand(self, ap, band, bool(enabled)))
+        return True
+
+    def _band_toggled(self, ap: APRecord) -> None:
+        """Post-apply hook for :class:`_BandToggleCommand` (redo and undo)."""
+        self._dispatcher.mark_tensor_dirty(None)
+        self._refresh_phy_estimate(ap)  # primary band may have changed
+        if self._floor is None or ap not in self._floor.aps:
+            return
+        row = self._floor.aps.index(ap)
+        self.dataChanged.emit(
+            self.index(row, 0), self.index(row, len(COLUMNS) - 1),
+            [int(Qt.ItemDataRole.DisplayRole), int(Qt.ItemDataRole.CheckStateRole)])
 
     # ------------------------------------------------------------------ AP add/remove
 
@@ -376,14 +431,6 @@ class APTableModel(QAbstractTableModel):
             ap.pattern_plane = v
             return True
 
-        if col == "antenna_id":
-            v = str(value).strip()
-            if not v:
-                self._reject("antenna_id must be a non-empty string")
-                return False
-            ap.antenna_id = v
-            return True
-
         if col == "tx_power_dbm":
             f = _as_float(value)
             if f is None or not (TX_POWER_DBM_MIN <= f <= TX_POWER_DBM_MAX):
@@ -393,13 +440,6 @@ class APTableModel(QAbstractTableModel):
                 return False
             ap.tx_power_dbm = f
             return True
-
-        if col == "band":
-            v = str(value).strip()
-            return self._set_band(ap, v)
-
-        if col in ("channel", "width_mhz"):
-            return self._edit_channel_or_width(ap, col, value)
 
         if col == "spatial_streams":
             n = _as_int(value)
@@ -420,128 +460,34 @@ class APTableModel(QAbstractTableModel):
         self._reject(f"unknown column {col!r}")
         return False
 
-    def _set_band(self, ap: APRecord, new_band: str) -> bool:
-        """Band-aware band change (channel authority, spec §8).
+    def _primary_band(self, ap: APRecord) -> Optional[str]:
+        """First enabled band of ``ap``, else ``None`` when no radio is active.
 
-        Switching bands can orphan the current channel (e.g. 2.4 GHz ch 1 has
-        no 5 GHz equivalent). Rather than deadlocking the user, the channel is
-        re-validated against the catalog for the new band and adapted to the
-        lowest valid channel when needed; the width is clamped to the widest
-        catalog-allowed width for the new band if the current width is invalid.
+        ``est_phy_mbps`` is a single AP-level number, so the PHY estimate is
+        computed against the first enabled band's channel/width.
         """
-        if new_band not in VALID_BANDS or new_band not in self._catalog_bands:
-            self._reject(f"band must be one of {VALID_BANDS}, got {new_band!r}")
-            return False
-        if ap.band == new_band:
-            return True
-        ch = ap.channel
-        if not self._catalog.is_valid(new_band, ch, ap.width_mhz):
-            channels = self._catalog.channel_numbers(new_band)
-            if not channels:
-                self._reject(f"band {new_band!r} has no catalog channels")
-                return False
-            ch = channels[0]
-        width = ap.width_mhz
-        if not self._catalog.is_valid(new_band, ch, width):
-            allowed = self._catalog.widths_for_band(new_band)
-            width = max(allowed)
-        ap.band = new_band
-        ap.channel = ch
-        ap.width_mhz = width
-        return True
-
-    def _edit_channel_or_width(self, ap: APRecord, col: str, value: Any) -> bool:
-        """Band-aware channel/width edit with catalog authority (spec §8).
-
-        Plain-number channel ids are resolved through the catalog: ambiguous ids
-        (present in more than one band) are REJECTED with a message demanding a
-        band-qualified ``"band:channel"`` id — we surface the catalog contract,
-        never guess.
-        """
-        if col == "width_mhz":
-            w = _as_int(value)
-            if w is None or w not in VALID_WIDTHS_MHZ:
-                self._reject(f"width_mhz must be one of {VALID_WIDTHS_MHZ}, got {value!r}")
-                return False
-            if not self._catalog.is_valid(ap.band, ap.channel, w):
-                self._reject(
-                    f"width {w} MHz is not valid for band {ap.band!r} channel {ap.channel!r} "
-                    f"(allowed widths for band {ap.band!r}: {self._catalog.widths_for_band(ap.band)})"
-                )
-                return False
-            ap.width_mhz = w
-            return True
-
-        # col == "channel"
-        ch = self._normalize_channel_id(value, context_band=ap.band)
-        if ch is None:
-            return False  # rejection message already recorded
-        if not self._catalog.is_valid(ap.band, ch, ap.width_mhz):
-            self._reject(
-                f"channel {ch!r} is not valid for band {ap.band!r} at width "
-                f"{ap.width_mhz} MHz (channels for this band: "
-                f"{self._catalog.channel_numbers(ap.band)})"
-            )
-            return False
-        ap.channel = ch
-        return True
-
-    def _normalize_channel_id(self, value: Any, context_band: str) -> Optional[int]:
-        """Coerce a channel edit value to an int channel number.
-
-        Accepts band-qualified ``"band:channel"`` strings (band part must match
-        the row's band) and plain numbers. Plain numbers that the catalog
-        considers ambiguous across bands are rejected: the user must band-qualify.
-        """
-        if isinstance(value, bool):
-            self._reject(f"invalid channel id {value!r}")
-            return None
-        if isinstance(value, int):
-            raw = value
-            qualified = False
-        else:
-            s = str(value).strip()
-            if ":" in s:
-                band_part, _, chan_part = s.partition(":")
-                if band_part.strip() not in self._catalog_bands:
-                    self._reject(f"unknown band {band_part.strip()!r} in channel id {value!r}")
-                    return None
-                if band_part.strip() != context_band:
-                    self._reject(
-                        f"band-qualified channel id {value!r} does not match the AP's band "
-                        f"{context_band!r}; edit the band column first"
-                    )
-                    return None
-                raw = chan_part
-                qualified = True
-            else:
-                raw = s
-                qualified = False
-
-        n = _as_int(raw)
-        if n is None:
-            self._reject(f"invalid channel id {value!r} (expected an integer channel number)")
-            return None
-
-        if not qualified:
-            # Catalog contract: resolve raises ValueError on ambiguous/unknown
-            # plain numbers. Surface it as a validation message — never guess.
-            try:
-                self._catalog.resolve(n)
-            except ValueError as exc:
-                self._reject(f"channel id {value!r} rejected by catalog: {exc}")
-                return None
-        return n
+        for b in VALID_BANDS:
+            if ap.bands[b].enabled:
+                return b
+        return None
 
     def _refresh_phy_estimate(self, ap: APRecord) -> None:
         """Recompute ``est_phy_mbps`` after a PHY-only edit, IF an SNR provider
         is installed. We never fabricate an SNR, so without one the stored
-        estimate is left untouched (the RF recompute owner refreshes it later)."""
+        estimate is left untouched (the RF recompute owner refreshes it later).
+
+        Uses the first enabled band's channel/width since ``est_phy_mbps`` is
+        AP-level (shared across bands) rather than per-band.
+        """
         if self._snr_provider is None:
             return
+        band = self._primary_band(ap)
+        if band is None:
+            return
+        bc = ap.bands[band]
         snr = float(self._snr_provider(ap))
         ap.est_phy_mbps = estimate_phy_mbps(
-            ap.band, ap.width_mhz, ap.spatial_streams, ap.guard_interval_us, snr
+            band, bc.width_mhz, ap.spatial_streams, ap.guard_interval_us, snr
         )
 
     # ------------------------------------------------------------------ zone lock
@@ -622,7 +568,7 @@ class _BulkEditCommand(QUndoCommand):
     makes delta tx_power ops idempotent across undo/redo cycles).
     """
 
-    _TENSOR_OPS = frozenset({"height", "rotation", "pattern_plane", "antenna", "tx_power", "band", "width", "channel"})
+    _TENSOR_OPS = frozenset({"height", "rotation", "pattern_plane", "tx_power"})
     _PHY_OPS = frozenset({"nss", "gi"})
 
     def __init__(self, model: APTableModel, ops: list) -> None:
@@ -716,16 +662,6 @@ class _BulkEditCommand(QUndoCommand):
                 ap.pattern_plane = v
                 return True
 
-            if kind == "antenna":
-                v = str(op.get("value", "")).strip()
-                if not v:
-                    self._skip("antenna")
-                    return False
-                if ap.antenna_id == v:
-                    return False
-                ap.antenna_id = v
-                return True
-
             if kind == "tx_power":
                 if "delta_dbm" in op:
                     delta = _as_float(op["delta_dbm"])
@@ -741,29 +677,6 @@ class _BulkEditCommand(QUndoCommand):
                 if ap.tx_power_dbm == final:
                     return False
                 ap.tx_power_dbm = final
-                return True
-
-            if kind == "band":
-                v = str(op.get("value", "")).strip()
-                if v not in VALID_BANDS or v not in model._catalog_bands:
-                    self._skip("band")
-                    return False
-                if not model._set_band(ap, v):
-                    self._skip("band")
-                    return False
-                return True
-
-            if kind == "width":
-                w = _as_int(op.get("value_mhz"))
-                if w is None or w not in VALID_WIDTHS_MHZ:
-                    self._skip("width")
-                    return False
-                if not model._catalog.is_valid(ap.band, ap.channel, w):
-                    self._skip("width")
-                    return False
-                if ap.width_mhz == w:
-                    return False
-                ap.width_mhz = w
                 return True
 
             if kind == "nss":
@@ -784,22 +697,6 @@ class _BulkEditCommand(QUndoCommand):
                 if ap.guard_interval_us == n:
                     return False
                 ap.guard_interval_us = n
-                return True
-
-            if kind == "channel":
-                if ap.channel_source == "locked":
-                    self._skip("channel")  # locked APs are never reassigned
-                    return False
-                ch = model._normalize_channel_id(op.get("value"), context_band=ap.band)
-                if ch is None:
-                    self._skip("channel")
-                    return False
-                if not model._catalog.is_valid(ap.band, ch, ap.width_mhz):
-                    self._skip("channel")
-                    return False
-                if ap.channel == ch:
-                    return False
-                ap.channel = ch
                 return True
         except Exception:
             self._skip(kind)
@@ -838,3 +735,24 @@ class _BulkEditCommand(QUndoCommand):
             top = model.index(0, 0)
             bottom = model.index(model.rowCount() - 1, len(COLUMNS) - 1)
             model.dataChanged.emit(top, bottom, [int(Qt.ItemDataRole.DisplayRole), int(Qt.ItemDataRole.EditRole)])
+
+
+class _BandToggleCommand(QUndoCommand):
+    """Undoable per-AP band on/off from the AP table checkbox columns."""
+
+    def __init__(self, model: APTableModel, ap: APRecord, band: str, enabled: bool) -> None:
+        state = "on" if enabled else "off"
+        super().__init__(f"Turn {band} GHz {state} on AP {ap.id}")
+        self._model = model
+        self._ap = ap
+        self._band = band
+        self._new = enabled
+        self._old = bool(ap.bands[band].enabled)
+
+    def redo(self) -> None:
+        self._ap.bands[self._band].enabled = self._new
+        self._model._band_toggled(self._ap)
+
+    def undo(self) -> None:
+        self._ap.bands[self._band].enabled = self._old
+        self._model._band_toggled(self._ap)

@@ -14,10 +14,13 @@ import numpy as np
 from rfbengine.bundle import load_bundle, save_bundle
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
     validate_floor,
@@ -40,13 +43,24 @@ def _floor(*aps, **overrides):
 
 
 def _ap(ap_id, x, y, **overrides):
+    band = str(overrides.pop("band", "5"))
+    channel = overrides.pop("channel", None)
+    width_mhz = overrides.pop("width_mhz", 20)
+    antenna_id = overrides.pop("antenna_id", "")
+    if channel is None:
+        channel = DEFAULT_CHANNEL[band]
+    # Per-band radio model: only the named band is enabled; others disabled.
+    bands = {b: BandConfig(enabled=False) for b in VALID_BANDS}
+    bands[band] = BandConfig(
+        enabled=True, antenna_id=antenna_id, channel=channel,
+        width_mhz=width_mhz,
+    )
     fields = dict(
         id=ap_id, name=f"AP {ap_id}", enabled=True,
         x_ft=float(x), y_ft=float(y), mounting_height_ft=9.0,
-        rotation_deg=0.0, pattern_plane="azimuth", antenna_id="",
-        band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
-        spatial_streams=2, guard_interval_us=800, est_phy_mbps=0.0,
-        channel_source="manual",
+        rotation_deg=0.0, pattern_plane="azimuth", bands=bands,
+        tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
+        est_phy_mbps=0.0, channel_source="manual",
     )
     fields.update(overrides)
     return APRecord(**fields)

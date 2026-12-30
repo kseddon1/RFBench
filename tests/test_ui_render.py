@@ -13,7 +13,7 @@ import os
 import numpy as np
 import pytest
 
-from rfbengine.floor import APRecord, Calibration, FloorDesign, ViewState
+from rfbengine.floor import APRecord, BandConfig, Calibration, FloorDesign, VALID_BANDS, ViewState
 
 # Qt-dependent names, bound at test RUN time (see module docstring).
 QApplication = None
@@ -61,14 +61,20 @@ def make_floor(fpp: float = 0.25) -> FloorDesign:
     )
 
 
+def _bands() -> dict:
+    return {b: BandConfig(enabled=(b == "5"),
+                          antenna_id=("omni_dipole_2dbi" if b == "5" else ""),
+                          channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+                          width_mhz=20) for b in VALID_BANDS}
+
+
 def make_ap(ap_id: str = "ap-1", **over) -> APRecord:
     fields = dict(
         id=ap_id, name=f"AP {ap_id}", enabled=True,
         x_ft=10.0, y_ft=10.0, mounting_height_ft=9.0, rotation_deg=0.0,
-        pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
-        band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
-        spatial_streams=2, guard_interval_us=800, est_phy_mbps=0.0,
-        channel_source="manual",
+        pattern_plane="azimuth", bands=_bands(),
+        tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
+        est_phy_mbps=0.0, channel_source="manual",
     )
     fields.update(over)
     return APRecord(**fields)

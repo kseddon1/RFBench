@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import textwrap
 from pathlib import Path
 
 import numpy as np
@@ -37,13 +38,21 @@ def _opt(tmp_path, **kwargs):
 
 
 def _two_ap_floor(make_floor, make_ap, channels=(36, 149), sources=("manual", "manual")):
-    """Two 5 GHz APs spread across the 100x80 ft conftest floor."""
+    """Two 5 GHz APs spread across the 100x80 ft conftest floor.
+
+    Only the 5 GHz radio is enabled on each AP so the 5 GHz channel choice is
+    the sole interference variable (2.4/6 GHz would be co-channel in both
+    scenarios and mask the effect under test).
+    """
     aps = [
         make_ap("ap-1", x_ft=5.0, y_ft=5.0, channel=channels[0],
                 channel_source=sources[0]),
         make_ap("ap-2", x_ft=95.0, y_ft=75.0, channel=channels[1],
                 channel_source=sources[1]),
     ]
+    for ap in aps:
+        for b in ("2.4", "6"):
+            ap.bands[b].enabled = False
     return make_floor(aps=aps)
 
 
@@ -145,8 +154,8 @@ def test_same_seed_gives_bitwise_identical_result(make_floor, make_ap, tmp_path)
     res_a = opt_a.run(floor_a, max_iterations=40)
     res_b = opt_b.run(floor_b, max_iterations=40)
     assert res_a.energy_best == res_b.energy_best
-    assert [(a.x_ft, a.y_ft, a.channel) for a in floor_a.aps] == \
-           [(a.x_ft, a.y_ft, a.channel) for a in floor_b.aps]
+    assert [(a.x_ft, a.y_ft, a.bands["5"].channel) for a in floor_a.aps] == \
+           [(a.x_ft, a.y_ft, a.bands["5"].channel) for a in floor_b.aps]
     assert [(r.energy_before, r.energy_after, r.applied) for r in res_a.iterations] == \
            [(r.energy_before, r.energy_after, r.applied) for r in res_b.iterations]
 
@@ -216,7 +225,7 @@ def test_locked_channel_never_changes(make_floor, make_ap, tmp_path):
     opt = _opt(tmp_path, seed=1)
     opt.run(floor, max_iterations=60)
     locked = [ap for ap in floor.aps if ap.channel_source == "locked"][0]
-    assert locked.channel == 149
+    assert locked.bands["5"].channel == 149
     # location may still move for locked APs (goal: locked => channel only)
     assert locked.x_ft == locked.x_ft  # finite
 
@@ -240,18 +249,122 @@ def test_cooperative_stop_halts_loop(make_floor, make_ap, tmp_path):
     floor = _two_ap_floor(make_floor, make_ap)
     opt = _opt(tmp_path, seed=5)
     calls = {"n": 0}
-    orig_evaluate = opt._evaluate
+    orig_energy_from_tensor = opt._energy_from_tensor
 
-    def _eval(floor_arg):
+    def _etf(tensor_arg, enabled_aps_arg):
         calls["n"] += 1
         if calls["n"] >= 6:
             opt.stop()
-        return orig_evaluate(floor_arg)
+        return orig_energy_from_tensor(tensor_arg, enabled_aps_arg)
 
-    opt._evaluate = _eval
+    opt._energy_from_tensor = _etf
     res = opt.run(floor, max_iterations=500)
     assert res.stopped_reason == "stopped"
     assert len(res.iterations) < 500
+
+
+def _write_cfg(tmp_path, **kwargs) -> str:
+    """Write a minimal config.yaml with the given algo_optimizer keys."""
+    lines = ["algo_optimizer:"]
+    for key, value in kwargs.items():
+        lines.append(f"  {key}: {value}")
+    cfg = tmp_path / "config.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("\n".join(lines), encoding="utf-8")
+    return str(cfg)
+
+
+def test_incremental_matches_full_recompute(make_floor, make_ap, tmp_path):
+    """Incremental single-AP evaluation must produce bitwise-identical results
+    to the full-recompute path (same seed, same floor)."""
+    floor_a = _two_ap_floor(make_floor, make_ap)
+    floor_b = _two_ap_floor(make_floor, make_ap)
+
+    opt_a = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path / "inc", incremental=True),
+        snapshot_dir=tmp_path / "inc_snaps",
+        seed=42,
+    )
+    opt_b = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path / "full", incremental=False),
+        snapshot_dir=tmp_path / "full_snaps",
+        seed=42,
+    )
+    res_a = opt_a.run(floor_a, max_iterations=30)
+    res_b = opt_b.run(floor_b, max_iterations=30)
+    assert res_a.energy_best == res_b.energy_best
+    assert res_a.energy_current == res_b.energy_current
+    assert [(a.x_ft, a.y_ft, a.bands["5"].channel) for a in floor_a.aps] == \
+           [(a.x_ft, a.y_ft, a.bands["5"].channel) for a in floor_b.aps]
+    assert [(r.energy_before, r.energy_after, r.applied) for r in res_a.iterations] == \
+           [(r.energy_before, r.energy_after, r.applied) for r in res_b.iterations]
+
+
+def test_plateau_early_stopping(make_floor, make_ap, tmp_path):
+    """With a small plateau_patience the loop stops with stopped_reason
+    == 'plateau' once the best energy stops improving."""
+    floor = _two_ap_floor(make_floor, make_ap)
+    opt = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path, plateau_patience=5),
+        snapshot_dir=tmp_path / "snaps",
+        seed=1,
+    )
+    res = opt.run(floor, max_iterations=200)
+    assert res.stopped_reason == "plateau"
+    assert len(res.iterations) < 200
+
+
+def test_plateau_patience_zero_never_stops_early(make_floor, make_ap, tmp_path):
+    """plateau_patience=0 (default) disables early stopping; the loop runs to
+    max_iterations unless converged or stopped."""
+    floor = _two_ap_floor(make_floor, make_ap)
+    opt = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path, plateau_patience=0),
+        snapshot_dir=tmp_path / "snaps",
+        seed=2,
+    )
+    res = opt.run(floor, max_iterations=10)
+    assert res.stopped_reason in ("max_iterations", "converged", "stopped")
+    assert len(res.iterations) <= 10
+
+
+def test_adaptive_moves_runs_without_crash(make_floor, make_ap, tmp_path):
+    """Adaptive move-family selection must not crash and still produces a
+    valid result with energy <= initial."""
+    floor = _two_ap_floor(make_floor, make_ap)
+    opt = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path, adaptive_moves=True),
+        snapshot_dir=tmp_path / "snaps",
+        seed=3,
+    )
+    e0 = opt._evaluate(floor)
+    res = opt.run(floor, max_iterations=25)
+    assert res.energy_best <= e0
+    assert res.stopped_reason in ("max_iterations", "converged", "stopped", "plateau")
+
+
+def test_auto_t0_calibration_changes_temperature(make_floor, make_ap, tmp_path):
+    """auto_t0 with calibration_samples must set a temperature different from
+    the module default (5.0), derived from sampled uphill dE values."""
+    floor = _two_ap_floor(make_floor, make_ap)
+    opt = AnnealOptimizer(
+        config_path=_write_cfg(tmp_path, auto_t0=True, calibration_samples=20),
+        snapshot_dir=tmp_path / "snaps",
+        seed=42,
+    )
+    # auto-t0 overrides temperature at run() time. Capture it via _accept.
+    observed = []
+    orig_accept = opt._accept
+
+    def _accept_record(d_energy, temperature, rng):
+        observed.append(temperature)
+        return orig_accept(d_energy, temperature, rng)
+
+    opt._accept = _accept_record
+    opt.run(floor, max_iterations=5)
+    assert observed, "no iterations recorded"
+    assert observed[0] != 5.0, "auto-t0 should deviate from default t0=5.0"
+    assert observed[0] > 0.0
 
 
 def test_no_enabled_aps_returns_zero_energy_result(make_floor, make_ap, tmp_path):

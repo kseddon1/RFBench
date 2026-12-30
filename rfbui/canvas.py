@@ -108,6 +108,7 @@ from PyQt6.QtWidgets import (
     QGraphicsScene,
     QGraphicsSimpleTextItem,
     QGraphicsView,
+    QGroupBox,
     QInputDialog,
     QLineEdit,
     QMenu,
@@ -121,11 +122,14 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QMessageBox,
     QAbstractItemView,
+    QWidget,
 )
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     Obstacle,
     VALID_BANDS,
@@ -134,6 +138,7 @@ from rfbengine.floor import (
     VALID_WIDTHS_MHZ,
     Wall,
 )
+from rfbengine.channels import ChannelCatalog, default_channels_path
 from rfbengine.geometry import hit_test_distance, point_in_polygon, snap_angle_deg
 from rfbengine.propagation import compute_signal, grid_dims
 
@@ -141,6 +146,9 @@ __all__ = [
     "Tool",
     "LAYERS",
     "LAYER_LABELS",
+    "BAND_LABELS",
+    "band_layer_key",
+    "radio_bands_of",
     "HIT_TOLERANCE_PX",
     "ZOOM_FACTOR",
     "CanvasView",
@@ -186,6 +194,26 @@ LAYER_LABELS: dict[str, str] = {
     "cci": "CCI",
     "validation_pins": "Validation Pins",
 }
+
+#: Band filter labels for the Signal-tab band checkboxes (one per VALID_BANDS).
+BAND_LABELS: dict[str, str] = {"2.4": "2.4 GHz", "5": "5 GHz", "6": "6 GHz"}
+
+
+def band_layer_key(band: str) -> str:
+    """``view_state.layer_visibility`` key persisting a band filter
+    (e.g. ``"band_5"``). Kept out of LAYERS: band filters select which radio
+    slices feed the Signal/CCI layers, they are not scene layers themselves."""
+    return f"band_{band}"
+
+
+def radio_bands_of(floor: Optional[FloorDesign]) -> list[str]:
+    """Band of each tensor radio slice, in compute_signal order
+    (``floor.aps`` then VALID_BANDS; enabled APs and enabled bands only)."""
+    if floor is None:
+        return []
+    return [band for ap in floor.aps if ap.enabled
+            for band in VALID_BANDS if ap.bands[band].enabled]
+
 
 #: Spec §7 hit-test tolerance in canvas px (converted to feet via fpp).
 HIT_TOLERANCE_PX: int = 8
@@ -297,15 +325,20 @@ def _material_choices() -> list[tuple[str, str, dict[str, float]]]:
     return _MATERIAL_CHOICES
 
 
-def _antenna_choices() -> list[tuple[str, str, float]]:
-    """ ``(id, name, gain_dbi)`` from data/antennas.json, cached."""
+def _antenna_choices() -> list[tuple[str, str, float, str]]:
+    """ ``(id, name, gain_dbi, band)`` from data/antennas.json, cached.
+
+    ``band`` is the antenna's frequency band ("2.4", "5", or "6") per spec §4;
+    antennas without a band field are treated as band-agnostic (empty string).
+    """
     global _ANTENNA_CHOICES
     if _ANTENNA_CHOICES is None:
         try:
             data = json.loads(_data_file("antennas.json").read_text("utf-8"))
             _ANTENNA_CHOICES = [
                 (e["id"], str(e.get("name", e["id"])),
-                 float(e.get("gain_dbi") or 0.0))
+                 float(e.get("gain_dbi") or 0.0),
+                 str(e.get("band", "")))
                 for e in data.get("antennas", [])
                 if isinstance(e, dict) and isinstance(e.get("id"), str)
             ]
@@ -334,8 +367,11 @@ _RF_DIRTY_FIELDS: dict[str, frozenset[str]] = {
     "obstacle": frozenset({"material_id", "x_ft", "y_ft", "width_ft",
                           "height_ft", "rotation_deg"}),
     "zone": frozenset(),
-    "ap": frozenset({"enabled", "tx_power_dbm", "antenna_id", "band",
-                     "channel", "width_mhz", "rotation_deg", "x_ft", "y_ft"}),
+    # Per-band radio config (antenna_id / channel / width_mhz / band-enabled)
+    # lives in APRecord.bands[band] and is edited per-band in the props dialog;
+    # those edits mark tensor-dirty directly in _APPropsDialog._apply.
+    # AP-level fields that still go through EntityPropertyCommand:
+    "ap": frozenset({"enabled", "tx_power_dbm", "rotation_deg", "x_ft", "y_ft"}),
 }
 
 
@@ -369,6 +405,44 @@ class EntityPropertyCommand(QUndoCommand):
         if self._dirty:
             self._canvas._mark_tensor()
         self._canvas._after_property_edit(self._kind, self._record)
+
+
+class BandConfigCommand(QUndoCommand):
+    """Undoable per-band radio edit on one AP (multi-band AP model).
+
+    ``changes`` maps band -> {field: new value} over BandConfig fields
+    (``enabled`` / ``antenna_id`` / ``channel`` / ``width_mhz``). Every
+    BandConfig field feeds propagation (enabling/disabling a band changes the
+    num_radios dimension), so every apply is tensor-dirty.
+    """
+
+    def __init__(self, canvas: Optional["CanvasView"], ap: APRecord,
+                 changes: dict[str, dict], text: Optional[str] = None,
+                 on_apply: Optional[Callable[[], None]] = None) -> None:
+        super().__init__(text or f"Edit radios of AP {ap.id}")
+        self._canvas = canvas
+        self._ap = ap
+        self._on_apply = on_apply
+        self._changes = {b: dict(v) for b, v in changes.items()}
+        self._old = {b: {k: getattr(ap.bands[b], k) for k in v}
+                     for b, v in changes.items()}
+
+    def redo(self) -> None:
+        self._apply(self._changes)
+
+    def undo(self) -> None:
+        self._apply(self._old)
+
+    def _apply(self, values: dict[str, dict]) -> None:
+        for band, fields_ in values.items():
+            bc = self._ap.bands[band]
+            for k, v in fields_.items():
+                setattr(bc, k, v)
+        if self._canvas is not None:
+            self._canvas._mark_tensor()
+            self._canvas._after_property_edit("ap", self._ap)
+        if self._on_apply is not None:
+            self._on_apply()
 
 
 # --------------------------------------------------------------------------- undo
@@ -509,6 +583,15 @@ class CanvasView(QGraphicsView):
         #: re-render WITHOUT an RF recompute.
         self._heatmap_tensor: Optional[np.ndarray] = None
         self._cci_tensor: Optional[np.ndarray] = None
+        #: Band of each radio slice in ``_heatmap_tensor`` (compute_signal
+        #: order), captured at render time so band filtering selects slices.
+        self._heatmap_radio_bands: Optional[list[str]] = None
+        #: Per-band CCI scores (band -> (gy, gx)); the CCI layer shows the sum
+        #: over visible bands. ``None`` band key = unsplit legacy tensor.
+        self._cci_by_band: Optional[dict[Optional[str], np.ndarray]] = None
+        #: Band filter (Signal tab checkboxes): which bands feed Signal/CCI.
+        #: Display-only — toggling re-renders cached tensors, never recomputes.
+        self._band_visible: dict[str, bool] = {b: True for b in VALID_BANDS}
         #: v1.5: per-entity stroke item + its base pen (selection highlight
         #: touches ONLY the stroke item — the AP label halo keeps NoPen).
         self._stroke_item: dict[str, QGraphicsItem] = {}
@@ -544,7 +627,14 @@ class CanvasView(QGraphicsView):
             lst.clear()
         self._heatmap_bytes = None
         self._heatmap_tensor = None
+        self._heatmap_radio_bands = None
         self._cci_tensor = None
+        self._cci_by_band = None
+        self._band_visible = {
+            b: (True if floor is None else bool(
+                floor.view_state.layer_visibility.get(band_layer_key(b), True)))
+            for b in VALID_BANDS
+        }
         self._set_selection(None)
         if floor is None:
             self._scene.setSceneRect(0, 0, 1000, 1000)
@@ -767,7 +857,11 @@ class CanvasView(QGraphicsView):
         """Right-click snapshot computation: predicted RSSI from the enabled
         APs at the given scene point. Returns ``[(dist_ft, ap, rssi_dbm),
         ...]`` for the top 5 APs sorted by signal strength (strongest first).
-        Pure of Qt so it can be tested headlessly."""
+        Pure of Qt so it can be tested headlessly.
+
+        With per-band radios, each AP contributes one tensor slice per enabled
+        band; the reported RSSI per AP is the max across its enabled bands.
+        """
         if self._floor is None:
             return []
         floor = self._floor
@@ -778,19 +872,37 @@ class CanvasView(QGraphicsView):
         gy, gx = grid_dims(floor)  # 1 ft cells
         j = min(max(int(round(px - 0.5)), 0), gx - 1)
         i = min(max(int(round(py - 0.5)), 0), gy - 1)
+        # One radio slice per enabled (AP, band) pair, floor.aps x VALID_BANDS.
+        radios = [
+            (ap, band)
+            for ap in enabled
+            for band in VALID_BANDS
+            if ap.bands[band].enabled
+        ]
+        if not radios:
+            return []
         # Reuse the already-computed heatmap tensor when it matches the current
         # floor grid, avoiding a full RF recompute on every right-click.
         tensor = self._heatmap_tensor
-        if tensor is None or tensor.shape != (gy, gx, len(enabled)):
+        if tensor is None or tensor.shape != (gy, gx, len(radios)):
             try:
                 tensor = compute_signal(floor)  # (grid_y, grid_x, num_radios)
             except ValueError:
                 return []
-        per_ap = tensor[i, j, :]
+        cell_vals = tensor[i, j, :]  # (num_radios,)
+        # Map each AP to its radio slice indices in the tensor.
+        ap_to_radio_idx: dict[str, list[int]] = {ap.id: [] for ap in enabled}
+        # Only bands shown on the heatmap (Signal-tab band filter) count.
+        for k, (ap, band) in enumerate(radios):
+            if self.band_visible(band):
+                ap_to_radio_idx[ap.id].append(k)
         rows = []
-        for k, ap in enumerate(enabled):
-            rows.append((math.hypot(ap.x_ft - px, ap.y_ft - py), ap,
-                         float(per_ap[k])))
+        for ap in enabled:
+            idxs = ap_to_radio_idx[ap.id]
+            if not idxs:
+                continue  # AP has no enabled (or no visible) bands
+            max_rssi = float(max(cell_vals[k] for k in idxs))
+            rows.append((math.hypot(ap.x_ft - px, ap.y_ft - py), ap, max_rssi))
         rows.sort(key=lambda r: r[2], reverse=True)
         return rows[:5]
 
@@ -822,7 +934,7 @@ class CanvasView(QGraphicsView):
         layout.addWidget(QLabel(f"Top signal strength: {top_rssi:.1f} dBm"))
         layout.addWidget(QLabel("Top 5 APs by signal strength (highest → lowest):"))
         table = QTableWidget(len(top), 3, dlg)
-        table.setHorizontalHeaderLabels(["AP", "Signal Strength", "Channel"])
+        table.setHorizontalHeaderLabels(["AP", "Signal Strength", "Channel(s)"])
         table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch)
         for r, (dist, ap, rssi) in enumerate(top):
@@ -830,7 +942,11 @@ class CanvasView(QGraphicsView):
             item = QTableWidgetItem(f"{rssi:.1f} dBm")
             item.setForeground(self._rssi_color(rssi))
             table.setItem(r, 1, item)
-            table.setItem(r, 2, QTableWidgetItem(str(ap.channel)))
+            chans = ", ".join(
+                f"{b}:{ap.bands[b].channel}"
+                for b in VALID_BANDS if ap.bands[b].enabled
+            ) or "—"
+            table.setItem(r, 2, QTableWidgetItem(chans))
         layout.addWidget(table)
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
         btns.accepted.connect(dlg.accept)
@@ -1214,6 +1330,16 @@ class CanvasView(QGraphicsView):
         if self._floor is None:
             return
         d = self.ap_defaults or {}
+        bands_cfg = d.get("bands") or {}
+        bands: dict[str, Any] = {}
+        for band in VALID_BANDS:
+            bc = bands_cfg.get(band) or {}
+            bands[band] = BandConfig(
+                enabled=bool(bc.get("enabled", True)),
+                antenna_id=str(bc.get("antenna_id", "")),
+                channel=bc.get("channel", DEFAULT_CHANNEL[band]),
+                width_mhz=int(bc.get("width_mhz", 20)),
+            )
         ap = APRecord(
             id=_next_entity_id("ap", self._floor.aps),
             name=_ap_name_from_template(d, len(self._floor.aps) + 1),
@@ -1224,11 +1350,7 @@ class CanvasView(QGraphicsView):
                 d.get("mounting_height_ft", self._floor.default_ceiling_height_ft)),
             rotation_deg=0.0,
             pattern_plane="azimuth",
-            # empty = isotropic (propagation treats "" as None pattern)
-            antenna_id=str(d.get("antenna_id", "")),
-            band=str(d.get("band", "5")),
-            channel=d.get("channel", 36),
-            width_mhz=int(d.get("width_mhz", 20)),
+            bands=bands,
             tx_power_dbm=float(d.get("tx_power_dbm", 20.0)),
             spatial_streams=2,
             guard_interval_us=800,
@@ -1675,6 +1797,32 @@ class CanvasView(QGraphicsView):
             return True
         return bool(self._floor.view_state.layer_visibility.get(layer, True))
 
+    # ------------------------------------------------------------ band filter
+
+    def set_band_visible(self, band: str, visible: bool) -> None:
+        """Include/exclude one band's radios from the Signal and CCI layers.
+
+        Display-only like the layer checkboxes: re-renders the cached tensors
+        and NEVER touches the RF dispatcher. Persisted per floor in
+        ``view_state.layer_visibility[band_layer_key(band)]``.
+        """
+        if band not in VALID_BANDS:
+            raise KeyError(f"unknown band {band!r}; expected one of {VALID_BANDS}")
+        self._band_visible[band] = bool(visible)
+        if self._floor is not None:
+            self._floor.view_state.layer_visibility[band_layer_key(band)] = bool(visible)
+        if self._heatmap_tensor is not None:
+            self.render_heatmap(self._heatmap_tensor,
+                                radio_bands=self._heatmap_radio_bands)
+        if self._cci_by_band is not None:
+            self.render_cci(dict(self._cci_by_band))
+
+    def band_visible(self, band: str) -> bool:
+        return bool(self._band_visible.get(band, True))
+
+    def visible_bands(self) -> tuple[str, ...]:
+        return tuple(b for b in VALID_BANDS if self._band_visible.get(b, True))
+
     # -------------------------------------------------------------- selection
 
     def _apply_selection_highlight(self) -> None:
@@ -1798,7 +1946,8 @@ class CanvasView(QGraphicsView):
     # ---------------------------------------------------------------- heatmap
 
     def render_heatmap(self, tensor: np.ndarray,
-                       min_rssi_dbm: Optional[float] = None) -> None:
+                       min_rssi_dbm: Optional[float] = None,
+                       radio_bands: Optional[list[str]] = None) -> None:
         """Render a (grid_y, grid_x, num_radios) RSSI tensor as the heatmap layer.
 
         Readability (spec §6 + v1.5 goal §5.4, user request 2026-12-28):
@@ -1807,15 +1956,34 @@ class CanvasView(QGraphicsView):
         The display-only signal-strength mask hides cells outside
         ``[mask_min_dbm, mask_max_dbm]`` WITHOUT touching the RF dispatcher.
         The tensor is stored so :meth:`set_signal_mask` can re-render it.
+
+        Multi-band: ``radio_bands`` names the band of each radio slice
+        (defaults to :func:`radio_bands` of the current floor when its length
+        matches). Each cell shows the strongest RSSI over slices on VISIBLE
+        bands only; with every band filtered out the layer renders empty.
         """
         for item in list(self._layer_items["heatmap"]):
             self._scene.removeItem(item)
         self._layer_items["heatmap"].clear()
         self._heatmap_bytes = None
         self._heatmap_tensor = None
+        self._heatmap_radio_bands = None
         if tensor is None or tensor.ndim != 3 or tensor.size == 0:
             return
         self._heatmap_tensor = tensor  # kept for display-mask re-render
+        if radio_bands is None:
+            radio_bands = radio_bands_of(self._floor)
+        if len(radio_bands) != tensor.shape[2]:
+            # Band of each slice unknown (stale/foreign tensor): render
+            # unfiltered rather than raise inside a Qt slot.
+            radio_bands = None
+        self._heatmap_radio_bands = list(radio_bands) if radio_bands is not None else None
+        if radio_bands is not None:
+            keep = [k for k, b in enumerate(radio_bands) if self.band_visible(b)]
+            if not keep:
+                return  # every band filtered out: nothing to draw
+            if len(keep) != tensor.shape[2]:
+                tensor = tensor[:, :, keep]
         weak_floor = -90.0  # RSSI at/under this is "diminishing" -> red
         per_cell = tensor.max(axis=2)  # (grid_y, grid_x)
         gy, gx = per_cell.shape
@@ -1857,10 +2025,16 @@ class CanvasView(QGraphicsView):
         self.mask_min_dbm = float(min_dbm)
         self.mask_max_dbm = float(max_dbm)
         if self._heatmap_tensor is not None:
-            self.render_heatmap(self._heatmap_tensor)
+            self.render_heatmap(self._heatmap_tensor,
+                                radio_bands=self._heatmap_radio_bands)
 
-    def render_cci(self, tensor2d: Optional[np.ndarray]) -> None:
-        """Render a (grid_y, grid_x) CCI score tensor as its own layer (v1.5).
+    def render_cci(self, cci: Any) -> None:
+        """Render CCI scores as their own layer (v1.5).
+
+        ``cci`` is either a (grid_y, grid_x) score tensor (all bands, not
+        band-filterable) or a ``{band: (grid_y, grid_x)}`` mapping as built by
+        ``compute_cci(..., bands=(band,))``; the layer then shows the sum over
+        VISIBLE bands (exact, since cross-band overlap is 0).
 
         Blues -> violets with intensity; score-0 cells are transparent. The
         signal-strength mask does NOT apply here (CCI scores are not dBm —
@@ -1870,6 +2044,20 @@ class CanvasView(QGraphicsView):
             self._scene.removeItem(item)
         self._layer_items["cci"].clear()
         self._cci_tensor = None
+        self._cci_by_band = None
+        if isinstance(cci, dict):
+            self._cci_by_band = dict(cci)
+            parts = [t for b, t in cci.items()
+                     if t is not None and (b is None or self.band_visible(b))]
+            shapes = [t for t in cci.values() if t is not None and t.ndim == 2]
+            if not shapes:
+                return
+            tensor2d = (np.sum(parts, axis=0, dtype=np.float32) if parts
+                        else np.zeros_like(shapes[0]))
+        else:
+            tensor2d = cci
+            if tensor2d is not None:
+                self._cci_by_band = {None: tensor2d}
         if tensor2d is None or tensor2d.ndim != 2 or tensor2d.size == 0:
             return
         self._cci_tensor = tensor2d
@@ -2062,26 +2250,128 @@ class _ZonePropsDialog(_PropsDialogBase):
                 self._canvas, "zone", self._zone, changes))
 
 
+_CHANNEL_CATALOG: Optional[ChannelCatalog] = None
+
+
+def _channel_catalog() -> Optional[ChannelCatalog]:
+    """The built-in channel catalog (cached); ``None`` if it cannot load."""
+    global _CHANNEL_CATALOG
+    if _CHANNEL_CATALOG is None:
+        try:
+            _CHANNEL_CATALOG = ChannelCatalog.load(default_channels_path())
+        except (OSError, ValueError):
+            return None
+    return _CHANNEL_CATALOG
+
+
+class _BandRadioControls:
+    """Per-band radio editor: enabled + antenna / channel / width.
+
+    Channel and width choices come from the channel catalog for THIS band, so
+    the dialog cannot produce a (band, channel) the propagation engine would
+    reject. The radio fields are greyed out while the band is disabled.
+    """
+
+    def __init__(self, band: str, ap: APRecord) -> None:
+        self.band = band
+        self._ap = ap
+        bc = ap.bands[band]
+        catalog = _channel_catalog()
+
+        layout = QFormLayout()
+
+        self.enabled_check = QCheckBox(f"{BAND_LABELS.get(band, band)} radio enabled")
+        self.enabled_check.setObjectName(f"prop_band_enabled_{band}")
+        self.enabled_check.setChecked(bool(bc.enabled))
+        layout.addRow(self.enabled_check)
+
+        self.antenna_combo = QComboBox()
+        self.antenna_combo.setObjectName(f"prop_antenna_{band}")
+        self.antenna_combo.addItem("Isotropic (0 dBi)", "")
+        for aid, name, gain, ant_band in _antenna_choices():
+            # Show isotropic + antennas matching this band (or band-agnostic).
+            if ant_band == "" or ant_band == band:
+                self.antenna_combo.addItem(
+                    f"{name} ({aid}, {gain} dBi)", aid)
+        idx = self.antenna_combo.findData(bc.antenna_id)
+        if idx < 0 and bc.antenna_id:
+            # Keep an antenna that is not listed for this band selectable so
+            # opening + OK never silently rewrites the record.
+            self.antenna_combo.addItem(f"{bc.antenna_id} (not in catalog for "
+                                       f"{band} GHz)", bc.antenna_id)
+            idx = self.antenna_combo.count() - 1
+        if idx >= 0:
+            self.antenna_combo.setCurrentIndex(idx)
+        layout.addRow("Antenna:", self.antenna_combo)
+
+        self.channel_combo = QComboBox()
+        self.channel_combo.setObjectName(f"prop_channel_{band}")
+        channels = catalog.channel_numbers(band) if catalog is not None else []
+        for ch in channels:
+            dfs = catalog.is_dfs(band, ch) if catalog is not None else False
+            self.channel_combo.addItem(f"{ch}{' (DFS)' if dfs else ''}", ch)
+        cur_ch = bc.channel
+        try:
+            cur_ch = int(cur_ch)
+        except (TypeError, ValueError):
+            pass
+        idx = self.channel_combo.findData(cur_ch)
+        if idx < 0 and cur_ch is not None:
+            self.channel_combo.addItem(f"{cur_ch} (invalid for {band} GHz)", cur_ch)
+            idx = self.channel_combo.count() - 1
+        if idx >= 0:
+            self.channel_combo.setCurrentIndex(idx)
+        layout.addRow("Channel:", self.channel_combo)
+
+        self.width_combo = QComboBox()
+        self.width_combo.setObjectName(f"prop_width_{band}")
+        widths = (catalog.widths_for_band(band) if catalog is not None
+                  else list(VALID_WIDTHS_MHZ))
+        for w in widths:
+            self.width_combo.addItem(f"{w}", int(w))
+        idx = self.width_combo.findData(int(bc.width_mhz))
+        if idx < 0:
+            self.width_combo.addItem(f"{bc.width_mhz} (invalid)", int(bc.width_mhz))
+            idx = self.width_combo.count() - 1
+        self.width_combo.setCurrentIndex(idx)
+        layout.addRow("Width (MHz):", self.width_combo)
+
+        self.enabled_check.toggled.connect(self._sync_enabled)
+        self._sync_enabled(self.enabled_check.isChecked())
+
+        self.widget = QWidget()
+        self.widget.setLayout(layout)
+
+    def _sync_enabled(self, on: bool) -> None:
+        for w in (self.antenna_combo, self.channel_combo, self.width_combo):
+            w.setEnabled(bool(on))
+
+    def values(self) -> dict:
+        """Return the per-band values as a dict."""
+        return {
+            "enabled": self.enabled_check.isChecked(),
+            "antenna_id": self.antenna_combo.currentData() or "",
+            "channel": self.channel_combo.currentData(),
+            "width_mhz": int(self.width_combo.currentData()),
+        }
+
+    def changes(self) -> dict:
+        """Only the fields that differ from the AP's current BandConfig."""
+        bc = self._ap.bands[self.band]
+        return {k: v for k, v in self.values().items() if getattr(bc, k) != v}
+
+
 class _APPropsDialog(_PropsDialogBase):
-    """AP properties: radio attributes (goal §4.4 table order)."""
+    """AP properties: per-band radio attributes (goal §4 multi-band model)."""
 
     def __init__(self, canvas: "CanvasView", ap, parent=None) -> None:
         super().__init__(canvas, f"AP properties — {ap.id}", parent)
         self._ap = ap
 
+        # ---- AP-level fields ----
         self.name_edit = QLineEdit(ap.name or ap.id)
         self.name_edit.setObjectName("prop_name")
         self._form.addRow("Name:", self.name_edit)
-
-        self.antenna_combo = QComboBox()
-        self.antenna_combo.setObjectName("prop_antenna")
-        self.antenna_combo.addItem("Isotropic (0 dBi)", "")
-        for aid, name, gain in _antenna_choices():
-            self.antenna_combo.addItem(f"{name} ({aid}, {gain} dBi)", aid)
-        idx = self.antenna_combo.findData(ap.antenna_id)
-        if idx >= 0:
-            self.antenna_combo.setCurrentIndex(idx)
-        self._form.addRow("Antenna:", self.antenna_combo)
 
         self.tx_spin = QDoubleSpinBox()
         self.tx_spin.setRange(-100.0, 60.0)
@@ -2102,45 +2392,33 @@ class _APPropsDialog(_PropsDialogBase):
         self.pattern_combo.setCurrentText(str(ap.pattern_plane))
         self._form.addRow("Pattern plane:", self.pattern_combo)
 
-        self.band_combo = QComboBox()
-        self.band_combo.setObjectName("prop_band")
-        for b in VALID_BANDS:
-            self.band_combo.addItem(b)
-        self.band_combo.setCurrentText(str(ap.band))
-        self._form.addRow("Band:", self.band_combo)
-
-        self.channel_spin = QSpinBox()
-        self.channel_spin.setRange(1, 233)
-        self.channel_spin.setValue(int(ap.channel))
-        self._form.addRow("Channel:", self.channel_spin)
-
-        self.width_combo = QComboBox()
-        self.width_combo.setObjectName("prop_width")
-        for w in VALID_WIDTHS_MHZ:
-            self.width_combo.addItem(f"{w}", w)
-        idx = self.width_combo.findData(int(ap.width_mhz))
-        if idx >= 0:
-            self.width_combo.setCurrentIndex(idx)
-        self._form.addRow("Width (MHz):", self.width_combo)
-
         self.height_spin = QDoubleSpinBox()
         self.height_spin.setRange(0.0, 1e5)
         self.height_spin.setDecimals(2)
         self.height_spin.setValue(float(ap.mounting_height_ft))
         self._form.addRow("Mounting height (ft):", self.height_spin)
 
-        self.enabled_check = QCheckBox("Enabled")
+        self.enabled_check = QCheckBox("AP enabled (all bands)")
         self.enabled_check.setChecked(bool(ap.enabled))
         self._form.addRow(self.enabled_check)
+
+        self._form.addRow(QLabel("<b>Per-band radio configuration</b>"))
+
+        # ---- Per-band sections ----
+        self._band_controls: dict[str, _BandRadioControls] = {}
+        for band in VALID_BANDS:
+            group = QGroupBox(f"{band} GHz Radio")
+            group_layout = QVBoxLayout(group)
+            ctrl = _BandRadioControls(band, ap)
+            group_layout.addWidget(ctrl.widget)
+            self._form.addRow(group)
+            self._band_controls[band] = ctrl
 
     def _apply(self) -> None:
         changes: dict = {}
         new_name = self.name_edit.text()
         if new_name != self._ap.name:
             changes["name"] = new_name
-        new_ant = self.antenna_combo.currentData()
-        if new_ant != self._ap.antenna_id:
-            changes["antenna_id"] = new_ant
         new_tx = float(self.tx_spin.value())
         if new_tx != self._ap.tx_power_dbm:
             changes["tx_power_dbm"] = new_tx
@@ -2150,21 +2428,29 @@ class _APPropsDialog(_PropsDialogBase):
         new_plane = self.pattern_combo.currentText()
         if new_plane != self._ap.pattern_plane:
             changes["pattern_plane"] = new_plane
-        new_band = self.band_combo.currentText()
-        if new_band != self._ap.band:
-            changes["band"] = new_band
-        new_ch = int(self.channel_spin.value())
-        if new_ch != self._ap.channel:
-            changes["channel"] = new_ch
-        new_w = int(self.width_combo.currentData())
-        if new_w != self._ap.width_mhz:
-            changes["width_mhz"] = new_w
         new_h = float(self.height_spin.value())
         if new_h != self._ap.mounting_height_ft:
             changes["mounting_height_ft"] = new_h
         new_en = self.enabled_check.isChecked()
         if new_en != bool(self._ap.enabled):
             changes["enabled"] = new_en
-        if changes:
-            self._canvas._push(EntityPropertyCommand(
-                self._canvas, "ap", self._ap, changes))
+
+        band_changes = {band: ch for band, ctrl in self._band_controls.items()
+                        if (ch := ctrl.changes())}
+
+        # AP-level fields (EntityPropertyCommand) and per-band radio fields
+        # (BandConfigCommand) land as ONE undo step.
+        stack = self._canvas.undo_stack
+        macro = stack is not None and bool(changes) and bool(band_changes)
+        if macro:
+            stack.beginMacro(f"Edit AP {self._ap.id}")
+        try:
+            if changes:
+                self._canvas._push(EntityPropertyCommand(
+                    self._canvas, "ap", self._ap, changes))
+            if band_changes:
+                self._canvas._push(BandConfigCommand(
+                    self._canvas, self._ap, band_changes))
+        finally:
+            if macro:
+                stack.endMacro()

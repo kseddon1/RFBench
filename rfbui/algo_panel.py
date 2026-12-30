@@ -12,8 +12,10 @@
 * The iteration table (``QTableWidget``) shows, per iteration: iteration,
   energy_before, energy_after, applied, reason — read defensively from the
   engine's ``AnnealIteration``.
-* The best_state revert button calls ``loop.revert_to_best(floor)`` and
-  refreshes the canvas when one is attached.
+* A finished run refreshes the attached canvas (AP markers + heatmap follow
+  the optimized floor) via ``_sync_view_to_floor``; the best_state revert
+  button calls ``loop.revert_to_best(floor)`` and refreshes the canvas the
+  same way.
 
 No VLM proposer, no model-path label, no PNG render: the v1.6 optimization
 path is deterministic headless NumPy (goal v1.6 §5). ``rfbengine/vlm.py``
@@ -326,6 +328,7 @@ class AlgorithmOptimizationPanel(QDockWidget):
     def _on_loop_finished(self, result: Any) -> None:
         self._last_result = result
         self._populate_table(result)
+        self._sync_view_to_floor()
         self.run_button.setEnabled(self.engine_available)
         self.stop_button.setEnabled(False)
         best_path = getattr(result, "best_state_path", None)
@@ -341,6 +344,9 @@ class AlgorithmOptimizationPanel(QDockWidget):
         self.run_button.setEnabled(self.engine_available)
         self.stop_button.setEnabled(False)
         self.status_message.emit(f"loop failed: {message}")
+        # A failed loop may have left the floor partially mutated; sync the view
+        # to the actual model state instead of leaving a stale rendering.
+        self._sync_view_to_floor()
         self.run_failed.emit(message)
 
     def _populate_table(self, result: Any) -> None:
@@ -361,6 +367,27 @@ class AlgorithmOptimizationPanel(QDockWidget):
 
     # ------------------------------------------------------------------ revert
 
+    def _sync_view_to_floor(self) -> None:
+        """Rebuild the canvas scene from ``self._floor`` and recompute views.
+
+        ``AnnealOptimizer.run`` mutates the floor in place (AP positions,
+        channels) but is Qt-free by design: it neither dirties the RF
+        dispatcher nor touches the scene. Without this sync the on-screen AP
+        markers and heatmap stay at the pre-run positions while the model has
+        moved — the floor layout rendering diverges from the optimized state,
+        and any later floor switch or property edit makes the markers jump.
+        Rebuild the scene from the mutated floor and force a tensor recompute
+        so the heatmap / CCI follow.
+        """
+        if self._canvas is None or self._floor is None:
+            return
+        self._canvas.set_floor(self._floor)
+        if self._recompute is not None:
+            try:
+                self._recompute(None)
+            except Exception as exc:  # noqa: BLE001 — report, never crash GUI
+                self.status_message.emit(f"view refresh failed: {exc}")
+
     def revert_to_best(self) -> Any:
         """One-click revert: ``loop.revert_to_best(floor)`` + canvas refresh."""
         loop = self._last_loop
@@ -368,20 +395,15 @@ class AlgorithmOptimizationPanel(QDockWidget):
             self.status_message.emit("nothing to revert (no loop/floor)")
             return None
         reverted = loop.revert_to_best(self._floor)
-        self._floor = reverted
-        if self._canvas is not None:
-            try:
-                self._canvas.set_floor(reverted)
-            except Exception as exc:  # noqa: BLE001
-                self.status_message.emit(f"canvas refresh failed: {exc}")
-        if self._recompute is not None:
-            try:
-                self._recompute(None)
-            except Exception as exc:  # noqa: BLE001
-                self.status_message.emit(f"recompute hook failed: {exc}")
+        # Fold the best state into the live FloorDesign object — the one shared
+        # by the canvas, the AP table and the MainWindow project — instead of
+        # swapping object identity. Otherwise a floor switch after revert
+        # resurrects the post-run state from the project's original floor.
+        self._floor.aps[:] = reverted.aps
+        self._sync_view_to_floor()
         self.status_message.emit("reverted to best_state")
-        self.state_reverted.emit(reverted)
-        return reverted
+        self.state_reverted.emit(self._floor)
+        return self._floor
 
 
 # ------------------------------------------------------------------- engine glue

@@ -122,6 +122,7 @@ def _pattern_gain_at_azimuth(
 
 def _cell_edge_radius_ft(
     ap: APRecord,
+    band: str,
     pattern: Optional[AntennaPattern],
     freq_mhz: float,
     floor: FloorDesign,
@@ -181,7 +182,7 @@ def _cell_edge_radius_ft(
         if (t1 > 0.0) != (dys > 0.0):
             continue  # crossing lies behind/at the AP (r_w <= 0): ray never crosses
         r_w = t1 / dys  # > 0 guaranteed by the sign test
-        loss = float(material_losses[mid][str(ap.band)])
+        loss = float(material_losses[mid][band])
         losses_at[r_w] = losses_at.get(r_w, 0.0) + loss
 
     thresholds = sorted(losses_at)
@@ -227,24 +228,32 @@ def metrics_packet(
     """Build the :class:`MetricsPacket` for a propagation tensor (spec §10 step 4).
 
     ``tensor`` is float32 ``(grid_y, grid_x, num_radios)`` as produced by
-    ``propagation.compute_signal``; ``num_radios`` must equal the enabled-AP
-    count of *floor* (stale tensors raise ``ValueError`` — an AP add/remove or
-    enable/disable change invalidates it, spec §9). Coverage/roaming percentages
-    are over ALL grid cells of *tensor*; CCI averages
-    ``channels.ChannelCatalog.overlap_fraction`` over unordered enabled-AP
+    ``propagation.compute_signal``; ``num_radios`` must equal the enabled-radio
+    count of *floor* (one radio per enabled band of each enabled AP; stale
+    tensors raise ``ValueError`` — an AP add/remove or per-band enable change
+    invalidates it, spec §9). Coverage/roaming percentages are over ALL grid
+    cells of *tensor*; CCI averages
+    ``channels.ChannelCatalog.overlap_fraction`` over unordered enabled-radio
     pairs using band-qualified channel ids (no ambiguity, spec §8).
     """
     if tensor.ndim != 3:
         raise ValueError(f"tensor must be 3-D (grid_y, grid_x, num_radios), got {tensor.shape}")
-    enabled = [ap for ap in floor.aps if ap.enabled]
-    if tensor.shape[2] != len(enabled):
+    # One radio per enabled (AP, band) pair, in floor.aps then VALID_BANDS order.
+    radios = [
+        (ap, band)
+        for ap in floor.aps
+        if ap.enabled
+        for band in VALID_BANDS
+        if ap.bands[band].enabled
+    ]
+    if tensor.shape[2] != len(radios):
         raise ValueError(
-            f"tensor radio dim {tensor.shape[2]} != enabled AP count "
-            f"{len(enabled)}; stale tensor (spec §9: full recompute required)"
+            f"tensor radio dim {tensor.shape[2]} != enabled radio count "
+            f"{len(radios)}; stale tensor (spec §9: full recompute required)"
         )
 
     total_cells = tensor.shape[0] * tensor.shape[1]
-    if total_cells == 0 or not enabled:
+    if total_cells == 0 or not radios:
         coverage_pct = 0.0
         roaming_overlap_pct = 0.0
     else:
@@ -257,38 +266,40 @@ def metrics_packet(
         else:
             roaming_overlap_pct = 0.0
 
-    # CCI: mean pairwise overlap_fraction over unordered enabled-AP pairs.
+    # CCI: mean pairwise overlap_fraction over unordered enabled-radio pairs.
     catalog = ChannelCatalog.load(default_channels_path())
-    if len(enabled) >= 2:
+    if len(radios) >= 2:
         fracs = [
             catalog.overlap_fraction(
-                (str(a.band), a.channel), a.width_mhz, (str(b.band), b.channel), b.width_mhz
+                (a_band, a.bands[a_band].channel), a.bands[a_band].width_mhz,
+                (b_band, b.bands[b_band].channel), b.bands[b_band].width_mhz,
             )
-            for a, b in itertools.combinations(enabled, 2)
+            for (a, a_band), (b, b_band) in itertools.combinations(radios, 2)
         ]
         cci_score = float(sum(fracs) / len(fracs))
     else:
         cci_score = 0.0
 
-    # Per-AP summaries, floor.aps order, enabled only.
+    # Per-radio summaries, floor.aps then VALID_BANDS order, enabled radios only.
     patterns = load_antenna_patterns()
     per_ap: list[PerApSummary] = []
-    for ap in enabled:
+    for ap, band in radios:
+        bc = ap.bands[band]
         pattern: Optional[AntennaPattern] = None
-        if ap.antenna_id:
-            pattern = patterns.get(ap.antenna_id)
+        if bc.antenna_id:
+            pattern = patterns.get(bc.antenna_id)
             if pattern is None:
                 raise ValueError(
-                    f"unknown antenna_id {ap.antenna_id!r} for AP {ap.id!r}; "
-                    f"available: {sorted(patterns)}"
+                    f"unknown antenna_id {bc.antenna_id!r} for AP {ap.id!r} "
+                    f"band {band!r}; available: {sorted(patterns)}"
                 )
-        _band, center = catalog.resolve((str(ap.band), ap.channel))
-        edge = _cell_edge_radius_ft(ap, pattern, float(center), floor, float(cutoff_dbm))
+        _b, center = catalog.resolve((band, bc.channel))
+        edge = _cell_edge_radius_ft(ap, band, pattern, float(center), floor, float(cutoff_dbm))
         per_ap.append(
             PerApSummary(
                 ap_id=ap.id,
                 position_ft=(float(ap.x_ft), float(ap.y_ft)),
-                channel=int(ap.channel),
+                channel=int(bc.channel),
                 tx_power_dbm=float(ap.tx_power_dbm),
                 cell_edge_radius_ft=edge,
             )
@@ -298,7 +309,7 @@ def metrics_packet(
         coverage_pct=coverage_pct,
         cci_score=cci_score,
         roaming_overlap_pct=roaming_overlap_pct,
-        ap_count=len(enabled),
+        ap_count=len(radios),
         per_ap=per_ap,
     )
 

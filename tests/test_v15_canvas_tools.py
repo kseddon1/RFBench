@@ -18,11 +18,13 @@ import pytest
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
     FloorDesign,
     Obstacle,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -188,16 +190,22 @@ def test_ap_marker_is_circle_with_name_label_above():
 def test_ap_defaults_come_from_config():
     win = MainWindow(project=make_project())
     d = win.canvas.ap_defaults
-    assert d.get("antenna_id") == "omni_dipole_2dbi"
+    assert d.get("tx_power_dbm") == 20.0
     assert d.get("name_template") == "AP {n}"
+    # Per-band radio config comes from config.yaml defaults.ap.bands.
+    assert d["bands"]["5"]["antenna_id"] == "omni_collinear_6dbi"
+    assert d["bands"]["5"]["channel"] == 36
+    assert d["bands"]["5"]["width_mhz"] == 20
+    assert d["bands"]["2.4"]["channel"] == 1
+    assert d["bands"]["6"]["channel"] == 5
     win.canvas.set_tool(Tool.AP_PLACE)
     press(win.canvas, 50, 50)
     ap = win.canvas.floor.aps[0]
-    assert ap.antenna_id == "omni_dipole_2dbi"
     assert ap.name == "AP 1"
-    assert ap.band == "5"
-    assert ap.channel == 36
-    assert ap.width_mhz == 20
+    # Placed AP inherits the per-band radio config; 5 GHz band shown here.
+    assert ap.bands["5"].antenna_id == "omni_collinear_6dbi"
+    assert ap.bands["5"].channel == 36
+    assert ap.bands["5"].width_mhz == 20
     assert ap.tx_power_dbm == 20.0
     assert ap.mounting_height_ft == 10.0
 
@@ -298,13 +306,22 @@ def test_calibrate_dialog_cancel_leaves_floor_unlocked(monkeypatch):
 
 def test_snapshot_rows_top_aps_by_signal(monkeypatch):
     """_snapshot_rows returns the top enabled APs by signal strength at the
-    clicked cell, sorted strongest to weakest (highest RSSI first)."""
+    clicked cell, sorted strongest to weakest (highest RSSI first).
+
+    Only the 5 GHz band is enabled so there is exactly one radio slice per AP
+    (3 radios total), matching the (gy, gx, 3) tensor.
+    """
     floor = make_floor(fpp=0.25)
+    bands = {
+        "2.4": BandConfig(enabled=False),
+        "5": BandConfig(enabled=True, antenna_id="omni_dipole_2dbi",
+                        channel=36, width_mhz=20),
+        "6": BandConfig(enabled=False),
+    }
     common = dict(
         enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
-        pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
-        band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
-        spatial_streams=2, guard_interval_us=800,
+        pattern_plane="azimuth", bands=bands,
+        tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
     )
     floor.aps = [
         APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0, **common),
@@ -354,10 +371,15 @@ def test_show_coverage_snapshot_compute_failure_shows_message(monkeypatch):
     """When compute_signal fails but enabled APs exist, show an info message
     rather than an empty table."""
     floor = make_floor(fpp=0.25)
+    bands = {
+        "2.4": BandConfig(enabled=False),
+        "5": BandConfig(enabled=True, antenna_id="omni_dipole_2dbi",
+                        channel=36, width_mhz=20),
+        "6": BandConfig(enabled=False),
+    }
     common = dict(enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
-                  pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
-                  band="5", channel=36, width_mhz=20, tx_power_dbm=20.0,
-                  spatial_streams=2, guard_interval_us=800)
+                  pattern_plane="azimuth", bands=bands,
+                  tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800)
     floor.aps = [APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0,
                           **common)]
     cv = CanvasView(dispatcher=DirtyDispatcher(), undo_stack=QUndoStack())
@@ -375,19 +397,34 @@ def test_show_coverage_snapshot_compute_failure_shows_message(monkeypatch):
 
 def test_show_coverage_snapshot_shows_top_dbm_and_channel(monkeypatch):
     """Coverage Snapshot dialog shows top dBm and top 5 APs sorted strongest
-    to weakest with name, signal strength, and channel columns."""
+    to weakest with name, signal strength, and channel columns.
+
+    Only the 5 GHz band is enabled so there is one radio slice per AP
+    (2 radios total), matching the (gy, gx, 2) tensor.
+    """
     floor = make_floor(fpp=0.25)
+    bands_36 = {
+        "2.4": BandConfig(enabled=False),
+        "5": BandConfig(enabled=True, antenna_id="omni_dipole_2dbi",
+                        channel=36, width_mhz=20),
+        "6": BandConfig(enabled=False),
+    }
+    bands_40 = {
+        "2.4": BandConfig(enabled=False),
+        "5": BandConfig(enabled=True, antenna_id="omni_dipole_2dbi",
+                        channel=40, width_mhz=20),
+        "6": BandConfig(enabled=False),
+    }
     common = dict(
         enabled=True, mounting_height_ft=10.0, rotation_deg=0.0,
-        pattern_plane="azimuth", antenna_id="omni_dipole_2dbi",
-        band="5", width_mhz=20, tx_power_dbm=20.0,
+        pattern_plane="azimuth", tx_power_dbm=20.0,
         spatial_streams=2, guard_interval_us=800,
     )
     floor.aps = [
         APRecord(id="ap-1", name="AP One", x_ft=10.0, y_ft=10.0,
-                 channel=36, **common),
+                 bands=bands_36, **common),
         APRecord(id="ap-2", name="AP Two", x_ft=50.0, y_ft=10.0,
-                 channel=40, **common),
+                 bands=bands_40, **common),
     ]
     gy, gx = grid_dims(floor)
     tensor = np.zeros((gy, gx, 2), dtype=np.float32)
@@ -417,15 +454,16 @@ def test_show_coverage_snapshot_shows_top_dbm_and_channel(monkeypatch):
     assert table is not None
     assert table.columnCount() == 3
     hdr = [table.horizontalHeaderItem(c).text() for c in range(3)]
-    assert hdr == ["AP", "Signal Strength", "Channel"], hdr
-    # Row 0: strongest AP first
+    assert hdr == ["AP", "Signal Strength", "Channel(s)"], hdr
+    # Row 0: strongest AP first. Channel(s) cell is "{band}:{channel}" per
+    # enabled band (spec §4); only band "5" is enabled here -> "5:36".
     assert table.item(0, 0).text() == "AP One"
     assert table.item(0, 1).text() == "-50.0 dBm"
-    assert table.item(0, 2).text() == "36"
+    assert table.item(0, 2).text() == "5:36"
     # Row 1: weaker AP second
     assert table.item(1, 0).text() == "AP Two"
     assert table.item(1, 1).text() == "-80.0 dBm"
-    assert table.item(1, 2).text() == "40"
+    assert table.item(1, 2).text() == "5:40"
 
 
 # ------------------------------------------------------------- SELECT / drag
@@ -510,10 +548,15 @@ def test_zone_property_edit_never_dirties_tensor():
 # ------------------------------------------------------------- shell / docks
 
 
-def test_left_sidebar_holds_all_four_docks():
+def test_left_sidebar_holds_all_docks():
     from PyQt6.QtCore import Qt
     win = MainWindow(project=make_project())
-    for dock in (win.ap_dock, win.signal_dock, win.algo_panel):
+    for dock in (
+        win.ap_dock,
+        win.signal_dock,
+        win.antenna_panel,
+        win.wall_obstacle_panel,
+    ):
         assert win.dockWidgetArea(dock) == Qt.DockWidgetArea.LeftDockWidgetArea
     assert "cci" in win.layer_checks
     assert "signal" not in win.layer_checks or True  # layers are LAYERS keys
@@ -534,7 +577,8 @@ def test_signal_mask_hides_cells_without_recompute():
     renders: list = []
     orig = win.canvas.render_heatmap
     win.canvas.render_heatmap = (
-        lambda t, min_rssi_dbm=None: (renders.append(t), orig(t, min_rssi_dbm))[1]
+        lambda t, min_rssi_dbm=None, radio_bands=None:
+        (renders.append(t), orig(t, min_rssi_dbm, radio_bands))[1]
     )
     # Placing an AP dirties the tensor; one flush => one recompute.
     win.canvas.set_tool(Tool.AP_PLACE)
@@ -665,10 +709,11 @@ def test_recalculate_recomputes_signal_and_cci(monkeypatch):
     monkeypatch.setattr("rfbui.main.compute_signal",
                         lambda floor: (sig.append(1), np.zeros((2, 2, 1)))[1])
     monkeypatch.setattr("rfbui.main.compute_cci",
-                        lambda floor, min_rssi_dbm=None:
-                        (cci.append(1), np.zeros((2, 2)))[1])
+                        lambda floor, min_rssi_dbm=None, bands=None, rssi=None:
+                        (cci.append(bands), np.zeros((2, 2)))[1])
     win = MainWindow(project=make_project())
     win.recalculate_button.click()
-    assert len(sig) == 1 and len(cci) == 1
+    # One signal pass; one CCI score per band (band filter recombines them).
+    assert len(sig) == 1 and cci == [(b,) for b in VALID_BANDS]
     win.recalculate_button.click()
-    assert len(sig) == 2 and len(cci) == 2
+    assert len(sig) == 2 and len(cci) == 2 * len(VALID_BANDS)

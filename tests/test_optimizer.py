@@ -149,7 +149,7 @@ def test_validator_rejects_over_cap(field, cap, over):
         kwargs["moves"] = [("ap-1", 10.0, 10.0), ("ap-2", 20.0, 20.0),
                            ("ap-1", 30.0, 30.0), ("ap-2", 40.0, 40.0)]
     elif field == "channel_reassignments":
-        kwargs["channels"] = [("ap-1", 100), ("ap-2", 44)]
+        kwargs["channels"] = [["ap-1", "5", 100], ["ap-2", "5", 44]]
     elif field == "power_changes":
         kwargs["powers"] = [("ap-1", 1.0), ("ap-2", 1.0), ("ap-1", -1.0)]
     else:
@@ -166,7 +166,7 @@ def test_validator_accepts_valid_proposal():
     p = proposal(
         moves=[("ap-1", 20.0, 20.0)],            # in extent, clear of obstacles
         rotations=[("ap-1", 90.0)],               # 0..359
-        channels=[("ap-2", 100)],                 # 5 GHz ch 100 is catalog-valid
+        channels=[["ap-2", "5", 100]],            # 5 GHz ch 100 is catalog-valid
         powers=[("ap-1", 5.0)],                   # 20 + 5 = 25 <= 60
     )
     assert validate_proposal(p, floor, cons, CATALOG) == []
@@ -177,7 +177,7 @@ def test_validator_rejects_unknown_ap_id():
     cons = constraints_for(floor)
     for kwargs in (
         {"moves": [("ghost", 10.0, 10.0)]},
-        {"channels": [("ghost", 100)]},
+        {"channels": [["ghost", "5", 100]]},
         {"rotations": [("ghost", 90.0)]},
         {"powers": [("ghost", 1.0)]},
     ):
@@ -192,7 +192,7 @@ def test_validator_rejects_malformed_entries():
         proposal(moves=[("ap-1", 10.0)]),                      # length 2
         proposal(moves=["not-a-sequence"]),                      # not a sequence
         proposal(moves=[("ap-1", 1.0, 2.0, 3.0)]),               # length 4
-        proposal(channels=[("ap-1", 1, 2)]),                     # length 3
+        proposal(channels=[("ap-1", 100)]),                      # length 2 -> malformed now (expects [ap_id, band, channel])
         proposal(rotations=[("ap-1",)]),                          # length 1
         proposal(powers=[("ap-1",)]),                             # length 1
     ]
@@ -269,13 +269,13 @@ def test_validator_channel_lock_enforcement():
     floor.aps[1].channel_source = "locked"
     cons = constraints_for(floor)
     # locked AP reassignment -> rejected (floor-state check)
-    issues = validate_proposal(proposal(channels=[("ap-2", 100)]), floor, cons, CATALOG)
+    issues = validate_proposal(proposal(channels=[["ap-2", "5", 100]]), floor, cons, CATALOG)
     assert issues and any("locked" in i for i in issues)
     # manual AP reassignment to a catalog-valid channel -> fine
-    assert validate_proposal(proposal(channels=[("ap-1", 100)]), floor, cons, CATALOG) == []
+    assert validate_proposal(proposal(channels=[["ap-1", "5", 100]]), floor, cons, CATALOG) == []
     # constraints.locked_ap_ids is honored even if the floor record says manual
     cons2 = constraints_for(floor, locked={"ap-1"})
-    issues = validate_proposal(proposal(channels=[("ap-1", 100)]), floor, cons2, CATALOG)
+    issues = validate_proposal(proposal(channels=[["ap-1", "5", 100]]), floor, cons2, CATALOG)
     assert issues and any("locked" in i for i in issues)
 
 
@@ -283,17 +283,15 @@ def test_validator_catalog_validity():
     floor = make_floor_2ap()
     cons = constraints_for(floor)
     # 5 GHz ch 999 does not exist -> rejected
-    issues = validate_proposal(proposal(channels=[("ap-1", 999)]), floor, cons, CATALOG)
+    issues = validate_proposal(proposal(channels=[["ap-1", "5", 999]]), floor, cons, CATALOG)
     assert issues and any("not valid in the catalog" in i for i in issues)
-    # plain-number ambiguity never reaches the validator as an invalid channel:
-    # ch 1 exists in 2.4 AND 6 GHz, but is_valid(band, channel, width) is
-    # band-qualified, so ("2.4", 1) is valid and ("5", 1) is not.
+    # band-qualified channel validity: ("2.4", 11) valid on 2.4 GHz; ("2.4", 36) not.
     ap24 = make_ap_record("ap-3", band="2.4", channel=1, width_mhz=20)
     floor2 = make_rf_floor([ap24])
     cons2 = constraints_for(floor2)
-    assert validate_proposal(proposal(channels=[("ap-3", 11)]), floor2, cons2, CATALOG) == []
-    issues = validate_proposal(proposal(channels=[("ap-3", 36)]), floor2, cons2, CATALOG)
-    assert issues  # 5 GHz channel numbers are not valid 2.4 GHz channels
+    assert validate_proposal(proposal(channels=[["ap-3", "2.4", 11]]), floor2, cons2, CATALOG) == []
+    issues = validate_proposal(proposal(channels=[["ap-3", "2.4", 36]]), floor2, cons2, CATALOG)
+    assert issues  # 36 is not a valid 2.4 GHz channel
 
 
 def test_validator_rotation_range():
@@ -328,12 +326,12 @@ def test_run_validator_rejection_matrix_no_score_change(tmp_path):
     before = copy.deepcopy(floor)
     score0 = initial_score(floor)
     script = [
-        proposal(channels=[("ap-2", 100)]),          # channel lock
+        proposal(channels=[["ap-2", "5", 100]]),     # channel lock
         proposal(moves=[("ap-1", 50.0, 37.5)]),      # blocking obstacle
         proposal(moves=[("ap-1", -1.0, 10.0)]),      # out of bounds
         proposal(rotations=[("ap-1", 400.0)]),        # rotation range
         proposal(powers=[("ap-1", 500.0)]),          # tx bounds
-        proposal(channels=[("ap-1", 999)]),          # catalog
+        proposal(channels=[["ap-1", "5", 999]]),     # catalog
     ]
     proposer = FakeProposer(script)
     loop = VLMFitLoop(proposer, config_path=str(tmp_path / "missing.yaml"),
@@ -564,16 +562,16 @@ def test_channel_lock_enforced_in_loop(tmp_path):
     floor.aps[1].channel_source = "locked"
     cfg = write_config(tmp_path, {"optimizer": {"min_delta_pct": 0.0}})
     proposer = FakeProposer([
-        proposal(channels=[("ap-2", 100)]),  # locked -> validator rejects
-        proposal(channels=[("ap-1", 100)]),  # manual -> applied, source=optimizer
+        proposal(channels=[["ap-2", "5", 100]]),  # locked -> validator rejects
+        proposal(channels=[["ap-1", "5", 100]]),  # manual -> applied, source=optimizer
     ])
     loop = VLMFitLoop(proposer, config_path=cfg, snapshot_dir=tmp_path / "snaps")
     result = loop.run(floor, max_iterations=2)
     assert not result.iterations[0].applied
     assert "locked" in result.iterations[0].reason
     assert result.iterations[1].applied
-    assert floor.aps[0].channel == 100 and floor.aps[0].channel_source == "optimizer"
-    assert floor.aps[1].channel == 36 and floor.aps[1].channel_source == "locked"
+    assert floor.aps[0].bands["5"].channel == 100 and floor.aps[0].channel_source == "optimizer"
+    assert floor.aps[1].bands["5"].channel == 36 and floor.aps[1].channel_source == "locked"
     # the proposer saw the lock in its constraints
     assert proposer.calls[0]["constraints"].locked_ap_ids == frozenset({"ap-2"})
     assert result.score_current >= result.score_best * 0.99  # channel lock kept the floor sane

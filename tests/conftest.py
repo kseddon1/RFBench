@@ -10,11 +10,14 @@ import pytest
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     Obstacle,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -41,6 +44,25 @@ def make_ap() -> object:
     """Factory for a valid, enabled 5 GHz AP record."""
 
     def _make(ap_id: str = "ap-1", x_ft: float = 5.0, y_ft: float = 5.0, **overrides) -> APRecord:
+        # Per-band radio model: every VALID_BANDS entry gets a BandConfig.
+        # The ``band``/``channel``/``width_mhz``/``antenna_id`` overrides (if
+        # present) apply to the named band (default "5"); every other band uses
+        # its catalog default channel and 20 MHz width.
+        target_band = str(overrides.pop("band", "5"))
+        if target_band not in VALID_BANDS:
+            raise ValueError(f"make_ap: band {target_band!r} not in {VALID_BANDS}")
+        channel = overrides.pop("channel", None)
+        width_mhz = overrides.pop("width_mhz", None)
+        antenna_id = overrides.pop("antenna_id", None)
+        bands: dict[str, BandConfig] = {}
+        for b in VALID_BANDS:
+            bands[b] = BandConfig(
+                enabled=True,
+                antenna_id=antenna_id if antenna_id is not None else "omni_dipole_2dbi",
+                channel=channel if (channel is not None and b == target_band)
+                else DEFAULT_CHANNEL[b],
+                width_mhz=width_mhz if width_mhz is not None else 20,
+            )
         fields = dict(
             id=ap_id,
             name=f"AP {ap_id}",
@@ -50,15 +72,12 @@ def make_ap() -> object:
             mounting_height_ft=9.0,
             rotation_deg=0.0,
             pattern_plane="azimuth",
-            antenna_id="omni_dipole_2dbi",  # real id from data/antennas.json
-            band="5",
-            channel=36,
-            width_mhz=20,
             tx_power_dbm=20.0,
             spatial_streams=2,
             guard_interval_us=800,
             est_phy_mbps=0.0,
             channel_source="manual",
+            bands=bands,
         )
         fields.update(overrides)
         return APRecord(**fields)

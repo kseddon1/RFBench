@@ -26,11 +26,14 @@ from rfbengine.bundle import (
 )
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     Obstacle,
     ProjectDesign,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -84,16 +87,28 @@ def _fully_populated_project() -> ProjectDesign:
                 aps=[
                     APRecord(id="ap-1", name="LOBBY", enabled=True, x_ft=10.0, y_ft=10.0,
                             mounting_height_ft=9.0, rotation_deg=45.0,
-                            pattern_plane="azimuth", antenna_id="ant-omni",
-                            band="5", channel=36, width_mhz=80, tx_power_dbm=20.0,
-                            spatial_streams=2, guard_interval_us=800,
-                            est_phy_mbps=1200.5, channel_source="optimizer"),
+                            pattern_plane="azimuth",
+                            bands={
+                                "2.4": BandConfig(enabled=False),
+                                "5": BandConfig(enabled=True, antenna_id="ant-omni",
+                                                channel=36, width_mhz=80),
+                                "6": BandConfig(enabled=False),
+                            },
+                            tx_power_dbm=20.0, spatial_streams=2,
+                            guard_interval_us=800, est_phy_mbps=1200.5,
+                            channel_source="optimizer"),
                     APRecord(id="ap-2", name="6G-OFFICE", enabled=False, x_ft=60.0, y_ft=40.0,
                             mounting_height_ft=10.0, rotation_deg=0.0,
-                            pattern_plane="elevation", antenna_id="ant-dir",
-                            band="6", channel="1", width_mhz=160, tx_power_dbm=17.0,
-                            spatial_streams=1, guard_interval_us=1600,
-                            est_phy_mbps=0.0, channel_source="manual"),
+                            pattern_plane="elevation",
+                            bands={
+                                "2.4": BandConfig(enabled=False),
+                                "5": BandConfig(enabled=False),
+                                "6": BandConfig(enabled=True, antenna_id="ant-dir",
+                                                channel="1", width_mhz=160),
+                            },
+                            tx_power_dbm=17.0, spatial_streams=1,
+                            guard_interval_us=1600, est_phy_mbps=0.0,
+                            channel_source="manual"),
                 ],
                 view_state=ViewState(zoom=1.5, pan_ft=[-3.0, 7.5],
                                     layer_visibility={"walls": True, "aps": False},
@@ -178,7 +193,11 @@ def test_round_trip_preserves_every_floor_field(tmp_path):
         assert got.default_ceiling_height_ft == orig.default_ceiling_height_ft
 
     # channel types preserved exactly (str for 6 GHz, int for 5 GHz)
-    ap_types = {ap.id: type(ap.channel).__name__ for ap in loaded.floors[0].aps}
+    ap_types = {}
+    for ap in loaded.floors[0].aps:
+        enabled_bands = [b for b in VALID_BANDS if ap.bands[b].enabled]
+        band = enabled_bands[0] if enabled_bands else "5"
+        ap_types[ap.id] = type(ap.bands[band].channel).__name__
     assert ap_types == {"ap-1": "int", "ap-2": "str"}
 
 

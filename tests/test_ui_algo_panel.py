@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from rfbengine.floor import APRecord, Calibration, FloorDesign, ViewState
+from rfbengine.floor import APRecord, BandConfig, Calibration, FloorDesign, VALID_BANDS, ViewState
 
 # Qt-dependent names, bound at test RUN time (see module docstring).
 QApplication = None
@@ -214,6 +214,62 @@ def test_revert_button_calls_loop_revert_and_emits_signal():
     assert loop.revert_calls == 1
     assert len(reverted) == 1
     panel.deleteLater()
+
+
+def test_run_refreshes_canvas_to_optimized_positions():
+    """Regression test for the stale-render bug: ``AnnealOptimizer.run`` mutates
+    the floor in place but is Qt-free, so the panel must rebuild the canvas
+    scene and recompute the heatmap after a finished run. On-screen AP markers
+    must match the optimized model, not the pre-run positions."""
+    import rfbengine.algo_opt as algo_opt  # runtime import only (see module docstring)
+
+    from rfbui.canvas import CanvasView
+
+    def factory(cfg):
+        return algo_opt.AnnealOptimizer(config_path=cfg, snapshot_dir=None)
+
+    canvas = CanvasView()
+    recomputed = {"n": 0}
+
+    def recompute(region):
+        recomputed["n"] += 1
+
+    floor = _make_floor()
+    floor.aps = [
+        APRecord(id="ap-1", name="AP 1", enabled=True, x_ft=10.0, y_ft=10.0,
+                 mounting_height_ft=10.0, rotation_deg=0.0, pattern_plane="azimuth",
+                 bands={b: BandConfig(enabled=(b == "5"),
+                                      antenna_id=("" if b == "5" else ""),
+                                      channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+                                      width_mhz=20) for b in VALID_BANDS},
+                 tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800),
+        APRecord(id="ap-2", name="AP 2", enabled=True, x_ft=90.0, y_ft=70.0,
+                 mounting_height_ft=10.0, rotation_deg=0.0, pattern_plane="azimuth",
+                 bands={b: BandConfig(enabled=(b == "5"),
+                                      antenna_id=("" if b == "5" else ""),
+                                      channel=(149 if b == "5" else (1 if b == "2.4" else 5)),
+                                      width_mhz=20) for b in VALID_BANDS},
+                 tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800),
+    ]
+
+    panel = make_panel(loop_factory=factory, canvas=canvas, recompute=recompute)
+    panel.set_floor(floor)
+    panel._max_iterations = 6
+    panel.run()
+    assert wait_until(lambda: panel.last_result is not None)
+    QApplication.instance().processEvents()
+
+    # Canvas markers must sit at the optimized (mutated) model positions.
+    for ap in floor.aps:
+        items = canvas._items.get(ap.id)
+        assert items is not None, f"AP {ap.id} missing from canvas scene"
+        group = items[0]
+        assert (group.pos().x(), group.pos().y()) == (ap.x_ft, ap.y_ft), \
+            f"canvas {ap.id} at ({group.pos().x()},{group.pos().y()}) != model " \
+            f"({ap.x_ft},{ap.y_ft})"
+    assert recomputed["n"] >= 1, "heatmap/CCI must be recomputed after the run"
+    panel.deleteLater()
+    canvas.deleteLater()
 
 
 def test_graceful_degradation_when_engine_missing(monkeypatch):

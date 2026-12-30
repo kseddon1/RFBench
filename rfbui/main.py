@@ -57,6 +57,7 @@ from PyQt6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -68,14 +69,28 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from rfbengine.bundle import BundleError, load_bundle, save_bundle
-from rfbengine.floor import Calibration, FloorDesign, ProjectDesign, ViewState
+from rfbengine.bundle import (
+    BundleError,
+    get_floor_plan_bytes,
+    import_floor_plan,
+    load_bundle,
+    save_bundle,
+)
+from rfbengine.floor import VALID_BANDS, Calibration, FloorDesign, ProjectDesign, ViewState
 from rfbengine.propagation import compute_cci, compute_signal
 from rfbui.apmodel import APTableModel
-from rfbui.canvas import LAYERS, LAYER_LABELS, CanvasView, Tool
+from rfbui.canvas import (
+    BAND_LABELS,
+    LAYERS,
+    LAYER_LABELS,
+    CanvasView,
+    Tool,
+    radio_bands_of,
+)
 from rfbui.dispatcher import DirtyDispatcher
 from rfbui.export_dialog import ExportDialog
-from rfbui.algo_panel import AlgorithmOptimizationPanel
+from rfbui.antenna_panel import AntennaManagerPanel
+from rfbui.wall_obstacle_panel import WallObstacleManagerPanel
 
 __all__ = [
     "MainWindow",
@@ -255,23 +270,20 @@ class MainWindow(QMainWindow):
         # ---- M5: &File menu ----
         self._build_file_menu()
 
-        # ---- v1.6: algorithmic optimization panel + Signal Strength tab, all
-        # in the LEFT sidebar, tabified as one group: Layers / APs /
-        # Algorithm Optimization / Signal. Floor switch keeps the panel in
-        # sync (its own revert/refresh path stays as built — no double
-        # refresh here). ----
-        self.algo_panel = AlgorithmOptimizationPanel(
-            parent=self,
-            config_path=DEFAULT_CONFIG_PATH,
-            canvas=self.canvas,
-            recompute=self._on_tensor_dirty,
-        )
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.algo_panel)
+        # ---- v1.6+: Antenna + Wall/Obstacle manager panels + Signal Strength
+        # tab, all in the LEFT sidebar, tabified as one group:
+        # Layers / APs / Antennas / Walls & Obstacles / Signal Strength.
+        # (The algorithmic optimization tab was removed per user request.) ----
+        self.antenna_panel = AntennaManagerPanel(parent=self)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.antenna_panel)
+        self.wall_obstacle_panel = WallObstacleManagerPanel(parent=self)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.wall_obstacle_panel)
         self.signal_dock = self._build_signal_dock()
-        # Tab order: Layers, APs, Algorithm Optimization, Signal Strength.
+        # Tab order: Layers, APs, Antennas, Walls & Obstacles, Signal Strength.
         self.tabifyDockWidget(layer_dock, self.ap_dock)
-        self.tabifyDockWidget(self.ap_dock, self.algo_panel)
-        self.tabifyDockWidget(self.algo_panel, self.signal_dock)
+        self.tabifyDockWidget(self.ap_dock, self.antenna_panel)
+        self.tabifyDockWidget(self.antenna_panel, self.wall_obstacle_panel)
+        self.tabifyDockWidget(self.wall_obstacle_panel, self.signal_dock)
 
         # ---- M5: modeless export dialog (not docked) ----
         self.export_dialog = ExportDialog(parent=self)
@@ -429,6 +441,10 @@ class MainWindow(QMainWindow):
                 )
             )
         self.canvas.set_floor_image(image)
+        # Register the imported bytes in the bundle asset store so the floor
+        # plan survives save → open (spec §3 copy-on-import). Relative path
+        # only — the absolute source path is never stored.
+        import_floor_plan(self.project, self.current_floor.floor_id, path)
         self._set_status(f"floor-plan image: {path}")
 
     def _open_export_dialog(self) -> None:
@@ -547,14 +563,34 @@ class MainWindow(QMainWindow):
     def _switch_floor(self, index: int) -> None:
         floor = self.current_floor if index >= 0 else None
         self.canvas.set_floor(floor)
+        # Restore the bundle-stored floor-plan PNG (if any) so an imported
+        # layout round-trips through open bundle instead of requiring a
+        # fresh import (spec §3 copy-on-import restore path).
+        self._restore_floor_image(floor)
         self.ap_model.set_floor(floor)
-        if hasattr(self, "algo_panel"):
-            self.algo_panel.set_floor(floor)
         self._sync_layer_checks()
         self._sync_unlock_action()
         self._set_status(
             f"floor: {floor.name if floor else '(none)'}"
         )
+
+    def _restore_floor_image(self, floor: Optional[FloorDesign]) -> None:
+        """Restore the bundle-stored floor-plan PNG onto the canvas for one
+        floor (spec §3 restore path of copy-on-import).
+
+        Called from :meth:`_switch_floor` so opening a bundle re-shows the
+        imported floor plan instead of leaving the canvas image-less until the
+        user reimports it. No-op when the floor has no stored plan.
+        """
+        if floor is None or self._project is None:
+            return
+        data = get_floor_plan_bytes(self._project, floor.floor_id)
+        if data is None:
+            return
+        image = QImage.fromData(data)
+        if image.isNull():
+            return
+        self.canvas.set_floor_image(image)
 
     # ------------------------------------------------------------------ layers
 
@@ -580,6 +616,11 @@ class MainWindow(QMainWindow):
                 else:
                     checked = bool(stored)
             box.setChecked(checked)
+            box.blockSignals(False)
+        # Band filters: the canvas already loaded them from view_state.
+        for band, box in getattr(self, "band_checks", {}).items():
+            box.blockSignals(True)
+            box.setChecked(self.canvas.band_visible(band))
             box.blockSignals(False)
 
     # ------------------------------------------------- v1.5 signal strength tab
@@ -609,6 +650,25 @@ class MainWindow(QMainWindow):
             )
             layout.addWidget(box)
             self.layer_checks[layer] = box
+        layout.addSpacing(8)
+
+        # --- band filter: which bands' radios feed the Signal + CCI layers ---
+        # Display-only (re-renders cached tensors; never dirties the RF
+        # dispatcher). Per-AP band on/off lives in the AP table / properties.
+        bands_box = QGroupBox("Bands in heatmap", widget)
+        bands_box.setObjectName("band_filter_group")
+        bands_layout = QHBoxLayout(bands_box)
+        self.band_checks: dict[str, QCheckBox] = {}
+        for band in VALID_BANDS:
+            box = QCheckBox(BAND_LABELS[band], bands_box)
+            box.setObjectName(f"band_filter_{band}")
+            box.setChecked(self.canvas.band_visible(band))
+            box.toggled.connect(
+                lambda checked, b=band: self.canvas.set_band_visible(b, bool(checked))
+            )
+            bands_layout.addWidget(box)
+            self.band_checks[band] = box
+        layout.addWidget(bands_box)
         layout.addSpacing(8)
 
         layout.addWidget(QLabel("Min dBm (hide weaker):"))
@@ -784,8 +844,14 @@ class MainWindow(QMainWindow):
         if floor is None:
             return
         tensor = compute_signal(floor)
-        self.canvas.render_heatmap(tensor)
-        self.canvas.render_cci(compute_cci(floor, min_rssi_dbm=self.canvas.min_rssi_dbm))
+        self.canvas.render_heatmap(tensor, radio_bands=radio_bands_of(floor))
+        # Per-band CCI from the one signal pass, so the band filter can
+        # recombine visible bands without another propagation run.
+        self.canvas.render_cci({
+            band: compute_cci(floor, min_rssi_dbm=self.canvas.min_rssi_dbm,
+                              bands=(band,), rssi=tensor)
+            for band in VALID_BANDS
+        })
 
     # ------------------------------------------------------------------ sync
 

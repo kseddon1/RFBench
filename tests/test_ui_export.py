@@ -46,7 +46,7 @@ def _qt():
 
 def make_floor(floor_id: str, n_aps: int = 2, make_ap=None) -> object:
     """A minimal valid FloorDesign; APs come from conftest's make_ap fixture."""
-    from rfbengine.floor import APRecord, Calibration, FloorDesign, ViewState
+    from rfbengine.floor import APRecord, BandConfig, Calibration, FloorDesign, VALID_BANDS, ViewState
 
     aps = []
     for i in range(n_aps):
@@ -58,10 +58,12 @@ def make_floor(floor_id: str, n_aps: int = 2, make_ap=None) -> object:
                 id=f"{floor_id}-ap{i}", name=f"AP {i}", enabled=True,
                 x_ft=10.0 + 10.0 * i, y_ft=10.0, mounting_height_ft=9.0,
                 rotation_deg=0.0, pattern_plane="azimuth",
-                antenna_id="omni_dipole_2dbi", band="5", channel=36,
-                width_mhz=20, tx_power_dbm=20.0, spatial_streams=2,
-                guard_interval_us=800, est_phy_mbps=0.0,
-                channel_source="manual",
+                bands={b: BandConfig(enabled=(b == "5"),
+                                     antenna_id=("omni_dipole_2dbi" if b == "5" else ""),
+                                     channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+                                     width_mhz=20) for b in VALID_BANDS},
+                tx_power_dbm=20.0, spatial_streams=2, guard_interval_us=800,
+                est_phy_mbps=0.0, channel_source="manual",
             ))
     return FloorDesign(
         floor_id=floor_id,
@@ -167,12 +169,13 @@ def test_export_all_formats_writes_html_csv_pdf(tmp_path, make_ap):
     html = html_path.read_text(encoding="utf-8")
     assert "Site Alpha" in html
 
-    # CSV carries BOTH tx_power_dbm and tx_power_w columns, one row per AP
-    # per floor: 2 floors x 2 APs = 4 data rows.
+    # CSV carries BOTH tx_power_dbm and tx_power_w columns. Per-band model
+    # (spec §4): one row per enabled (AP, band) radio. The conftest make_ap
+    # fixture enables all 3 bands, so 2 floors x 2 APs x 3 bands = 12 rows.
     rows = read_csv_rows(str(csv_path))
     header = rows[0]
     assert "tx_power_dbm" in header and "tx_power_w" in header
-    assert len(rows) - 1 == 4
+    assert len(rows) - 1 == 12
 
     # PDF: %PDF magic when WeasyPrint is present; skip-with-reason otherwise.
     pdf_path = tmp_path / "rfbench_report.pdf"
@@ -205,7 +208,7 @@ def test_export_csv_scope_row_counts(tmp_path, make_ap):
     project = make_project(site_name="Scope Site", n_floors=2,
                           aps_per_floor=2, make_ap=make_ap)
 
-    # All floors: 2 floors x 2 APs = 4 rows.
+    # All floors: 2 floors x 2 APs x 3 bands (per-band model) = 12 rows.
     dlg = ExportDialog(project=project, render_pipeline=no_render)
     dlg.format_combo.setCurrentText("CSV")
     dlg.scope_combo.setCurrentText("All Floors")
@@ -213,9 +216,9 @@ def test_export_csv_scope_row_counts(tmp_path, make_ap):
     written = dlg.run_export()
     assert str(tmp_path / "all" / "ap_schedule_all_floors.csv") in written
     rows = read_csv_rows(str(tmp_path / "all" / "ap_schedule_all_floors.csv"))
-    assert len(rows) - 1 == 4
+    assert len(rows) - 1 == 12
 
-    # Current floor: only floor_1's 2 APs.
+    # Current floor: only floor_1's 2 APs x 3 bands (per-band model) = 6 rows.
     dlg2 = ExportDialog(project=project, render_pipeline=no_render)
     dlg2.format_combo.setCurrentText("CSV")
     dlg2.scope_combo.setCurrentText("Current Floor")
@@ -224,7 +227,7 @@ def test_export_csv_scope_row_counts(tmp_path, make_ap):
     cur_path = tmp_path / "cur" / f"ap_schedule_{project.floors[0].floor_id}.csv"
     assert str(cur_path) in written2
     rows2 = read_csv_rows(str(cur_path))
-    assert len(rows2) - 1 == 2
+    assert len(rows2) - 1 == 6
 
 
 def test_export_does_not_mutate_project(tmp_path, make_ap):

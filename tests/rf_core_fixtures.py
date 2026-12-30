@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
+    DEFAULT_CHANNEL,
     FloorDesign,
     Obstacle,
+    VALID_BANDS,
     ViewState,
     Wall,
 )
@@ -43,9 +46,31 @@ def make_ap_record(
     enabled: bool = True,
     pattern_plane: str = "azimuth",
 ) -> APRecord:
-    """Valid APRecord with real catalog antenna/channel defaults."""
+    """Valid APRecord with real catalog antenna/channel defaults.
+
+    Per-band radio model (spec §4): only the named ``band`` is enabled, with
+    the given channel/width/antenna; the other two bands are disabled. This
+    preserves the single-band-per-AP semantics the RF core tests rely on — one
+    radio slice per enabled AP, ``tensor[..., 0]`` is the configured band.
+    """
     if channel is None:
         channel = BAND_CH[band]
+    bands: dict[str, BandConfig] = {}
+    for b in VALID_BANDS:
+        if b == band and enabled:
+            bands[b] = BandConfig(
+                enabled=True,
+                antenna_id=antenna_id,
+                channel=channel,
+                width_mhz=width_mhz,
+            )
+        else:
+            bands[b] = BandConfig(
+                enabled=False,
+                antenna_id="",
+                channel=DEFAULT_CHANNEL[b],
+                width_mhz=20,
+            )
     return APRecord(
         id=ap_id,
         name=f"AP {ap_id}",
@@ -55,13 +80,10 @@ def make_ap_record(
         mounting_height_ft=9.0,
         rotation_deg=rotation_deg,
         pattern_plane=pattern_plane,
-        antenna_id=antenna_id,
-        band=band,
-        channel=channel,
-        width_mhz=width_mhz,
         tx_power_dbm=tx_power_dbm,
         spatial_streams=2,
         guard_interval_us=800,
+        bands=bands,
         est_phy_mbps=0.0,
         channel_source="manual",
     )

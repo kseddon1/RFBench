@@ -1,5 +1,9 @@
 """APTableModel tests (RFBench M2): spec §8 fields, §9 dirty routing, zone-lock
-read-only mounting height, channel catalog authority, and bulk-edit-as-one-undo-step.
+read-only mounting height, and bulk-edit-as-one-undo-step.
+
+Per-band radio config (``antenna_id`` / band / ``channel`` / ``width_mhz``)
+lives in ``APRecord.bands[band]`` and is edited in the canvas AP properties
+dialog, not in this table model — so this suite covers AP-level fields only.
 
 Runs headless (QT_QPA_PLATFORM=offscreen). NOTE ON IMPORTS: this module must
 NOT import PyQt6 (or tests.ui_qapp / rfbui.apmodel) at module level. pytest
@@ -20,9 +24,11 @@ import pytest
 
 from rfbengine.floor import (
     APRecord,
+    BandConfig,
     Calibration,
     CeilingZone,
     FloorDesign,
+    VALID_BANDS,
     ViewState,
 )
 from rfbui.dispatcher import DirtyDispatcher
@@ -55,10 +61,21 @@ def _qt_symbols():
     Qt, QUndoStack, COLUMNS, APTableModel = _Qt, _QS, _C, _M
     yield
 
+
 OMNI = "omni_dipole_2dbi"  # real id from data/antennas.json
 
 
-def make_ap(ap_id="ap-1", **overrides):
+def _bands(band="5"):
+    """One BandConfig per VALID_BANDS; only ``band`` is enabled."""
+    return {b: BandConfig(
+        enabled=(b == band),
+        antenna_id=OMNI if b == band else "",
+        channel=(36 if b == "5" else (1 if b == "2.4" else 5)),
+        width_mhz=20,
+    ) for b in VALID_BANDS}
+
+
+def make_ap(ap_id="ap-1", band="5", **overrides):
     fields = dict(
         id=ap_id,
         name=f"AP {ap_id}",
@@ -68,10 +85,7 @@ def make_ap(ap_id="ap-1", **overrides):
         mounting_height_ft=9.0,
         rotation_deg=0.0,
         pattern_plane="azimuth",
-        antenna_id=OMNI,
-        band="5",
-        channel=36,
-        width_mhz=20,
+        bands=_bands(band),
         tx_power_dbm=20.0,
         spatial_streams=2,
         guard_interval_us=800,
@@ -82,7 +96,8 @@ def make_ap(ap_id="ap-1", **overrides):
     return APRecord(**fields)
 
 
-ZONE = CeilingZone(id="cz-1", polygon_ft=[[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+ZONE = CeilingZone(id="cz-1", polygon_ft=[[0.0, 0.0], [20.0, 0.0],
+                                           [20.0, 20.0], [0.0, 20.0]],
                    ceiling_height_ft=12.0, z_order=0)
 
 
@@ -156,8 +171,8 @@ def test_tx_power_display_modes(harness):
 # ---------------------------------------------------------------- §9 dirty routing
 
 
-TENSOR_COLUMNS = ["x_ft", "y_ft", "mounting_height_ft", "rotation_deg", "pattern_plane",
-                  "antenna_id", "band", "channel", "width_mhz", "tx_power_dbm", "enabled"]
+TENSOR_COLUMNS = ["x_ft", "y_ft", "mounting_height_ft", "rotation_deg",
+                  "pattern_plane", "tx_power_dbm", "enabled"]
 PHY_COLUMNS = ["spatial_streams", "guard_interval_us"]
 
 
@@ -166,13 +181,11 @@ def test_tensor_trigger_columns_dispatch_one_coalesced_tensor_mark(harness, cnam
     """Each tensor-dirty trigger => exactly ONE coalesced tensor mark (region=None)
     per transaction, and zero phy marks."""
     m, d, stack, calls = harness
-    # AP inside the zone for mounting_height edit test uses an unlocked AP.
     floor = make_floor([make_ap(x_ft=50.0, y_ft=50.0)])  # outside zone
     m.set_floor(floor)
     values = {
         "x_ft": 55.0, "y_ft": 55.0, "mounting_height_ft": 8.0, "rotation_deg": 90.0,
-        "pattern_plane": "elevation", "antenna_id": "patch_90deg", "band": "5",
-        "channel": 40, "width_mhz": 40, "tx_power_dbm": 25.0, "enabled": False,
+        "pattern_plane": "elevation", "tx_power_dbm": 25.0, "enabled": False,
     }
     ok = m.setData(m.index(0, col(harness, cname)), values[cname])
     assert ok, m.validation_errors
@@ -261,76 +274,6 @@ def test_unlocked_mounting_height_is_editable(harness):
     assert m.floor.aps[0].mounting_height_ft == 8.5
 
 
-# ---------------------------------------------------------------- channel authority
-
-
-def test_invalid_width_for_band_is_rejected_with_message(harness):
-    """2.4 GHz widths are catalog-limited to 20/40."""
-    m, d, stack, calls = harness
-    ap = make_ap(band="2.4", channel=1, width_mhz=20)
-    m.set_floor(make_floor([ap]))
-    assert m.setData(m.index(0, col(harness, "width_mhz")), 80) is False
-    assert m.validation_errors and "not valid for band" in m.validation_errors[-1]
-    assert ap.width_mhz == 20  # unchanged
-
-
-def test_ambiguous_plain_channel_number_is_rejected(harness):
-    """Plain-number channel id ambiguous across bands: catalog.resolve raises;
-    the model surfaces that as a validation message and never guesses."""
-    m, d, stack, calls = harness
-    ap = make_ap(band="2.4")
-    m.set_floor(make_floor([ap]))
-    c = col(harness, "channel")
-    assert m.setData(m.index(0, c), 1) is False  # 1 exists in bands 2.4 AND 6
-    assert "ambiguous" in m.validation_errors[-1]
-    assert ap.channel == 36  # unchanged (record kept its original channel)
-    # Band-qualified id for the row's own band is accepted:
-    ap_band_24 = make_ap(band="2.4", channel=6)
-    m.set_floor(make_floor([ap_band_24]))
-    assert m.setData(m.index(0, c), "2.4:6") is True
-    assert ap_band_24.channel == 6
-    # ...and a qualified id for a DIFFERENT band is rejected:
-    assert m.setData(m.index(0, c), "5:36") is False
-    assert "does not match" in m.validation_errors[-1]
-
-
-def test_unknown_channel_number_is_rejected(harness):
-    m, d, stack, calls = harness
-    ap = make_ap(band="5")
-    m.set_floor(make_floor([ap]))
-    assert m.setData(m.index(0, col(harness, "channel")), 15) is False  # not a 5 GHz ch
-    assert m.validation_errors
-    assert ap.channel == 36
-
-
-def test_band_edit_adapts_channel_to_new_band(harness):
-    """Band toggle is band-aware: the channel/width are re-validated against
-    the catalog for the new band (channel authority, spec §8)."""
-    m, d, stack, calls = harness
-    ap = make_ap(band="2.4", channel=1, width_mhz=20)
-    m.set_floor(make_floor([ap]))
-    # 2.4 ch 1 has no 5 GHz equivalent => channel adapts to the lowest 5 GHz ch.
-    assert m.setData(m.index(0, col(harness, "band")), "5") is True
-    assert ap.band == "5"
-    assert ap.channel in {36, 40, 44, 48}  # catalog-adapter chose a valid 5 GHz ch
-    assert m._catalog.is_valid(ap.band, ap.channel, ap.width_mhz)
-    # And back to 2.4 adapts again.
-    assert m.setData(m.index(0, col(harness, "band")), "2.4") is True
-    assert ap.band == "2.4" and m._catalog.is_valid(ap.band, ap.channel, ap.width_mhz)
-    # An invalid band name is still rejected.
-    assert m.setData(m.index(0, col(harness, "band")), "9") is False
-    assert m.validation_errors
-
-
-def test_read_only_columns_reject_edits(harness):
-    m, d, stack, calls = harness
-    m.set_floor(make_floor([make_ap()]))
-    for cname in ("id", "est_phy_mbps", "channel_source"):
-        c = col(harness, cname)
-        assert not (m.flags(m.index(0, c)) & Qt.ItemFlag.ItemIsEditable)
-        assert m.setData(m.index(0, c), "x") is False
-
-
 # ---------------------------------------------------------------- bulk edit
 
 
@@ -347,12 +290,9 @@ def test_bulk_edit_of_10_aps_is_one_undo_step_and_restores_byte_identically(harn
         {"op": "height", "value_ft": 11.0},
         {"op": "rotation", "value_deg": 45.0},
         {"op": "pattern_plane", "value": "elevation"},
-        {"op": "antenna", "value": "yagi_30deg"},
         {"op": "tx_power", "delta_dbm": -3.0},
-        {"op": "width", "value_mhz": 40},
         {"op": "nss", "value": 3},
         {"op": "gi", "value": 400},
-        {"op": "channel", "value": 40},
     ]
     m.bulk_edit(ops)
     assert stack.count() == 1, "bulk_edit must push exactly ONE QUndoCommand"
@@ -362,11 +302,8 @@ def test_bulk_edit_of_10_aps_is_one_undo_step_and_restores_byte_identically(harn
         assert now["tx_power_dbm"] == pytest.approx(17.0)
         assert now["rotation_deg"] == 45.0
         assert now["pattern_plane"] == "elevation"
-        assert now["antenna_id"] == "yagi_30deg"
-        assert now["width_mhz"] == 40
         assert now["spatial_streams"] == 3
         assert now["guard_interval_us"] == 400
-        assert now["channel"] == 40
         assert now["mounting_height_ft"] == 11.0
     # Ctrl+Z restores ALL fields byte-identically.
     stack.undo()
@@ -400,28 +337,6 @@ def test_bulk_height_respects_zone_locks_with_accurate_skip_count(harness):
         assert ap.mounting_height_ft == 9.0
 
 
-def test_bulk_channel_edit_never_reassigns_locked_aps(harness):
-    m, d, stack, calls = harness
-    aps = [make_ap(f"free-{i}", x_ft=60.0, y_ft=60.0) for i in range(3)] + \
-          [make_ap(f"locked-{i}", x_ft=61.0, y_ft=61.0, channel_source="locked") for i in range(2)]
-    floor = make_floor(aps)
-    m.set_floor(floor)
-    before_locked = {ap.id: ap.channel for ap in floor.aps if ap.channel_source == "locked"}
-    m.bulk_edit([{"op": "channel", "value": 44}])
-    for ap in floor.aps:
-        if ap.channel_source == "locked":
-            assert ap.channel == before_locked[ap.id]
-        else:
-            assert ap.channel == 44
-    assert m.last_bulk_report["skipped"].get("channel") == 2
-    stack.undo()
-    for ap in floor.aps:
-        if ap.channel_source == "locked":
-            assert ap.channel == before_locked[ap.id]
-        else:
-            assert ap.channel == 36
-
-
 def test_bulk_invalid_ops_are_skipped_not_fatal(harness):
     m, d, stack, calls = harness
     aps = [make_ap(f"ap-{i}", x_ft=60.0, y_ft=60.0) for i in range(3)]
@@ -429,21 +344,18 @@ def test_bulk_invalid_ops_are_skipped_not_fatal(harness):
     m.set_floor(floor)
     m.bulk_edit([
         {"op": "tx_power", "value_dbm": 999.0},   # out of sane bounds => skipped
-        {"op": "width", "value_mhz": 80},          # invalid on band 5? 80 IS valid on 5 GHz
-        {"op": "gi", "value": 1234},               # not in enum => skipped
-        {"op": "rotation", "value_deg": 400.0},    # out of range => skipped
+        {"op": "gi", "value": 1234},              # not in enum => skipped
+        {"op": "rotation", "value_deg": 400.0},   # out of range => skipped
     ])
     skipped = m.last_bulk_report["skipped"]
     assert skipped.get("tx_power") == 3
     assert skipped.get("gi") == 3
     assert skipped.get("rotation") == 3
-    assert "width" not in skipped  # 80 MHz is valid on band 5
     for ap in floor.aps:
-        assert ap.width_mhz == 80
         assert ap.tx_power_dbm == 20.0
     stack.undo()
     for ap in floor.aps:
-        assert ap.width_mhz == 20
+        assert ap.tx_power_dbm == 20.0
 
 
 def test_bulk_rejects_unknown_op(harness):
@@ -454,16 +366,16 @@ def test_bulk_rejects_unknown_op(harness):
 
 
 def test_bulk_phy_ops_refresh_est_phy_when_snr_provider_installed(harness):
-    m, d, stack, calls = harness
     from rfbengine.metrics import estimate_phy_mbps
+    m, d, stack, calls = harness
     m.set_snr_provider(lambda ap: 30.0)
     ap = make_ap(x_ft=60.0, y_ft=60.0)
     m.set_floor(make_floor([ap]))
     m.bulk_edit([{"op": "nss", "value": 4}, {"op": "gi", "value": 400}])
-    expected = estimate_phy_mbps(ap.band, ap.width_mhz, 4, 400, 30.0)
+    expected = estimate_phy_mbps("5", ap.bands["5"].width_mhz, 4, 400, 30.0)
     assert ap.est_phy_mbps == pytest.approx(expected)
     stack.undo()
-    assert ap.est_phy_mbps == pytest.approx(estimate_phy_mbps(ap.band, ap.width_mhz, 2, 800, 30.0))
+    assert ap.est_phy_mbps == pytest.approx(estimate_phy_mbps("5", ap.bands["5"].width_mhz, 2, 800, 30.0))
 
 
 def test_set_floor_reset(harness):
