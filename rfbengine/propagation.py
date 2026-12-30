@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M1 wave 2 — predictive RF propagation engine (headless, Qt-free).
 
 Signal model (pinned; frozen by the golden-snapshot test in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """APTableModel tests (RFBench M2): spec §8 fields, §9 dirty routing, zone-lock
 read-only mounting height, and bulk-edit-as-one-undo-step.
 

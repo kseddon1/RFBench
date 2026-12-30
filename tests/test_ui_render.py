@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rfbui/render.py tests (RFBench M3): offscreen heatmap PNG render.
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.render /

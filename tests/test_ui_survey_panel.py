@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RF Calibration dock tests (offscreen). Lazy ``_qt`` fixture — no
 module-level PyQt6 (engine tests assert it is absent from sys.modules)."""
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Canvas tool tests (RFBench M2): wall/obstacle/zone drawing, AP placement/
 drag/rotate, measure, select/erase, snap behaviour, undo/redo round-trip.
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench geometry primitives — headless, Qt-free.
 
 Contract (docs/ARCHITECTURE.md §geometry.py; goal spec §5/§6):

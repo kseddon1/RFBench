@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Measure + heatmap integration through MainWindow (real app flow)."""
 import os
 

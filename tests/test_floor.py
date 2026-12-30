@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for rfbengine.floor — data model, zone-lock rule, validation.
 
 Zone-lock semantics under test (spec §6):

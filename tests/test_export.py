@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rfbengine/export.py tests (RFBench M4, Agent J) — engine-style, Qt-free.
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.*) at module

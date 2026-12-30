@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rfbui/algo_panel.py tests (RFBench v1.6): AlgorithmOptimizationPanel lifecycle.
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.algo_panel /

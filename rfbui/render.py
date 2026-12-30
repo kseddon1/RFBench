@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — offscreen heatmap render for the VLM loop (goal spec §10 step 1).
 
 ``render_heatmap_png(canvas_view) -> bytes`` produces a PNG of the canvas's

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench antenna / material catalog accessors (headless, Qt-free).
 
 Reads/writes the two catalog data files::

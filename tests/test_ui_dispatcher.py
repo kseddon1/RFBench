@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """DirtyDispatcher tests — prove EVERY row of the spec §9 trigger table.
 
 Routing rules under test:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — rfbengine.vlm tests (engine-style, Qt-free, NO network).
 
 Spec §13: mock the proposer / inject a fake transport; never a real LLM call.

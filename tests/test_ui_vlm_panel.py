@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rfbui/vlm_panel.py tests (RFBench M3): OptimizationPanel lifecycle.
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.vlm_panel /

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench v1.6 — algorithmic optimization panel (replaces the VLM tab).
 
 :class:`AlgorithmOptimizationPanel` is a ``QDockWidget`` that drives the

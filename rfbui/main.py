@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M5 — MainWindow: the application shell.
 
 Contracts (docs/ARCHITECTURE.md "M5 application-shell contracts"):

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench v1.6 — engine tests for rfbengine.algo_opt (goal §6: >= 12 tests).
 
 IMPORT DISCIPLINE: no PyQt6 import anywhere in this module; engine tests in

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """MainWindow tests (RFBench M2): undo-stack ownership, dirty routing through
 the dispatcher, layer checkboxes, floor switcher, offscreen construction.
 

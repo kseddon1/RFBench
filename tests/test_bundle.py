@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Bundle I/O tests (goal spec §3, §13; docs/ARCHITECTURE.md §bundle.py).
 
 Covers: ZIP round-trip fidelity, atomic-save crash simulation (no partial

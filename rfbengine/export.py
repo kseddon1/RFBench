@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M4 — handoff exports: HTML report, CSV schedules, PDF. Headless, Qt-free.
 
 Contracts pinned in docs/ARCHITECTURE.md ("M4 export + packaging contracts —

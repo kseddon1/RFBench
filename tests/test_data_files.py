@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Schema-shape tests for the static data catalogs (M1 wave 1).
 
 Parses data/channels.json, data/materials.json, data/antennas.json and checks

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """rfbui/export_dialog.py tests (RFBench M4, Agent K): export dialog wiring.
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.export_dialog /

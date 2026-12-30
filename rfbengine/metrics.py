@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M1 wave 2 — RF metrics & derived PHY estimate (headless, Qt-free).
 
 All units follow the pinned conventions: feet for planar geometry, dBm for

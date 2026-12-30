@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M4 — export dialog wiring the headless export pipeline (spec §11).
 
 The dialog is a thin PyQt6 shell around :mod:`rfbengine.export` (Agent J's

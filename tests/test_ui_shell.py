@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M5 application-shell tests (tests/test_ui_shell.py, Agent L).
 
 IMPORT DISCIPLINE: this module must NOT import PyQt6 at module level —

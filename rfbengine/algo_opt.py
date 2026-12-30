@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench v1.6 — deterministic algorithmic optimizer (headless, Qt-free).
 
 Simulated Annealing + periodic graph-coloring channel repair over AP

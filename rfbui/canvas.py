@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M2 — interactive floor-plan canvas (goal spec §6/§7). Qt lives here ONLY.
 
 Scene coordinate system

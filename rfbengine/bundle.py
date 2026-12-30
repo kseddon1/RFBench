@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench bundle I/O — ``.wsurvey`` ZIP load/save (M1 wave 2).
 
 Contract (docs/ARCHITECTURE.md §bundle.py; goal spec §3, §4):

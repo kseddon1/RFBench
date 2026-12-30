@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Spec §9 dirty-flag dispatcher (RFBench M2).
 
 Coalesces dirty marks from one edit transaction and dispatches them ONCE on

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Wave-2 tests for rfbengine.scoring (M1 RF core, spec §10 step 5).
 
 Covers the pinned scoring gate:

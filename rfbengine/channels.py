@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M1 wave 1 — channel authority.
 
 Static 802.11 channel catalog (2.4 / 5 / 6 GHz) plus the CCI overlap math.

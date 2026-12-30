@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Pull one collection window from a wlanscope node into an RFBench survey file.
 
 stdlib only (goal v1.7.1 §5, R1/R2). wlanscope stays a black box: read-only

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Wave-2 tests for rfbengine.propagation (M1 RF core).
 
 Covers the pinned contracts:

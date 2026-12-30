@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Shared UI test bootstrap for RFBench (orchestrator-owned; do not edit from
 UI test files — ask the orchestrator if this needs to change).
 

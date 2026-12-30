@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """wlanscope client + puller tests — hermetic (fake node), no network, no Qt."""
 
 import importlib.util

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — VLM proposer layer (headless, Qt-free).
 
 Spec anchors: goal spec §1 (VLM dual-path decision), §10 (VLM loop caps:

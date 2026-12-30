@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Multi-band heatmap: band filter layers, per-AP band toggles, per-band CCI.
 
 Covers the UI half of the multi-band refactor:

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """v1.5 UI tests (goal RFBench_Canvas_Tools_GOAL.md §8): teal walls, AP circle
 markers with name labels above, measure drag-release, distance-specified
 calibration dialog, SELECT-drag APs (undo restores the TRUE pre-drag stored

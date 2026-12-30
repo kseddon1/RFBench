@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — VLM optimization loop (spec §10), Agent H ownership.
 
 The six-step loop per goal spec §10 and the "M3 VLM-loop contracts" pins in

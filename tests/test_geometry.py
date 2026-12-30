@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for rfbengine.geometry — unit conversion, FSPL anchor, snapping,
 point-in-polygon, segment intersection, hit-test distance.
 

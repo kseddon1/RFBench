@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """stdlib client for wlanscope's read-only HTTP API (goal v1.7.1 R1/R2/R15).
 
 Qt-free and importable headless; shared by ``rfbui/survey_panel.py`` and

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench wall / obstacle manager dock (replaces the removed Optimization tab).
 
 Two sub-tabs:

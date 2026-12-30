@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench antenna manager dock (replaces the removed Optimization tab).
 
 Headless-friendly: the catalog data layer (:mod:`rfbui.catalog`) is Qt-free;

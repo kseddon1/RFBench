@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Wave-2 tests for rfbengine.metrics (M1 RF core).
 
 Covers the pinned MetricsPacket semantics (PROJECT_PLAN decision log):

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RF calibration from measured surveys (goal v1.7.1) — headless engine.
 
 Closes the loop predict -> measure -> correct -> re-predict. Pure NumPy +

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — VLM optimization panel (goal spec §10 loop, UI side).
 
 :class:`OptimizationPanel` is a ``QDockWidget`` that drives the

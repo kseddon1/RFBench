@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """CanvasView tests (RFBench M2): view transform, floor_lock, layer toggles,
 heatmap, offscreen render smoke.
 

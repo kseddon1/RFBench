@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M3 — VLM optimization loop tests (Agent H).
 
 Spec §13: mock the VLMProposer (FakeProposer below implements the pinned

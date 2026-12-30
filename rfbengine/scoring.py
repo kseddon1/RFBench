@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench M1 wave 2 — deterministic NumPy scoring gate (spec §10 step 5).
 
     score = coverage_weight * coverage_pct

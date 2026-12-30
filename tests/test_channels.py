@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Tests for rfbengine.channels — channel authority + overlap math (M1 wave 1).
 
 Covers: catalog loads all three bands; is_valid rejects invalid

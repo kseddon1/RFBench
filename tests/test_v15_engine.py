@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """v1.5 engine tests: compute_cci view, CeilingZone.name, wall-material and
 zone-name validation, bundle round-trip (new + old bundles).
 

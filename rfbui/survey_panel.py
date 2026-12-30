@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench v1.7 — "RF Calibration" dock (goal v1.7.1 §5, R10–R17).
 
 Workflow: open/new survey file -> register sensors -> collect from fixed

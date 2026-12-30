@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Shared pytest fixtures for RFBench engine tests.
 
 Kept minimal: only geometry/floor builders shared across test modules.

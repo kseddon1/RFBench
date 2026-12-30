@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench propagation-model audit experiments (2026-12-28).
 
 Reproducible numerical audit of the predictive RF engine against industry

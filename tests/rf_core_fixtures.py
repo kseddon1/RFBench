@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """Shared builders for the wave-2 RF core tests (test_propagation / test_metrics / test_scoring).
 
 Plain functions, not pytest fixtures: each test module imports what it needs.

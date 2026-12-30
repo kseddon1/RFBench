@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """AP management table model (RFBench M2, spec §8/§9).
 
 ``APTableModel`` is a ``QAbstractTableModel`` with one row per AP. Cell edits

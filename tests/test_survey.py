@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """v1.7 RF calibration engine tests (rfbengine/survey.py).
 
 IMPORT DISCIPLINE: pure engine — no PyQt6 (engine tests in the same process

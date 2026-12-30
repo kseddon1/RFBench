@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """RFBench floor data model + validation — headless, Qt-free.
 
 Contract (docs/ARCHITECTURE.md §floor.py; goal spec §4, §5, §6):
