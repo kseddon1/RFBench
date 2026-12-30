@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QHeaderView,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -50,14 +51,16 @@ from rfbui.catalog import (
 
 __all__ = ["WallObstacleManagerPanel"]
 
-#: Columns for the wall-materials table.
+#: Columns for the wall-materials table. Per-band losses sit right after the
+#: name so they stay visible at sidebar width; the id is last (rarely needed).
 _MATERIAL_COLUMNS: tuple[str, ...] = (
-    "id",
     "name",
     "loss_2_4",
     "loss_5",
     "loss_6",
+    "id",
 )
+_MATERIAL_HEADERS: tuple[str, ...] = ("Material", "2.4 GHz dB", "5 GHz dB", "6 GHz dB", "ID")
 
 #: Default path to the material catalog (overridable for tests).
 DEFAULT_CATALOG_PATH = MATERIALS_PATH
@@ -190,7 +193,9 @@ class WallObstacleManagerPanel(QDockWidget):
     catalog_changed = pyqtSignal()
 
     def __init__(self, parent=None, catalog_path: Any = DEFAULT_CATALOG_PATH) -> None:
-        super().__init__("Walls & Obstacles", parent)
+        # "&&": a single "&" is a Qt mnemonic marker and rendered the tab as
+        # "Walls _Obstacles".
+        super().__init__("Walls && Obstacles", parent)
         self._catalog_path = catalog_path
         self._materials: list[dict[str, Any]] = load_materials(catalog_path)
 
@@ -255,8 +260,15 @@ class WallObstacleManagerPanel(QDockWidget):
 
         self.mat_table = QTableWidget(0, len(_MATERIAL_COLUMNS), widget)
         self.mat_table.setObjectName("wo_material_table")
-        self.mat_table.setHorizontalHeaderLabels(list(_MATERIAL_COLUMNS))
-        self.mat_table.horizontalHeader().setStretchLastSection(True)
+        self.mat_table.setHorizontalHeaderLabels(list(_MATERIAL_HEADERS))
+        hdr = self.mat_table.horizontalHeader()
+        hdr.setStretchLastSection(False)
+        # Name takes the slack; dB columns size to their (short) contents so
+        # they never scroll off-screen; ID is user-resizable.
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
         self.mat_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.mat_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.mat_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -304,15 +316,23 @@ class WallObstacleManagerPanel(QDockWidget):
         for row, mat in enumerate(self._materials):
             loss = mat.get("loss_db", {}) or {}
             values = [
-                str(mat.get("id", "")),
                 str(mat.get("name", "")),
-                f"{float(loss.get('2.4', 0.0)):.1f}",
-                f"{float(loss.get('5', 0.0)):.1f}",
-                f"{float(loss.get('6', 0.0)):.1f}",
+                f"{float(loss.get('2.4', 0.0)):g}",
+                f"{float(loss.get('5', 0.0)):g}",
+                f"{float(loss.get('6', 0.0)):g}",
+                str(mat.get("id", "")),
             ]
+            tip = f"id: {mat.get('id', '')}\n{mat.get('notes', '') or ''}".strip()
             for col, text in enumerate(values):
-                self.mat_table.setItem(row, col, QTableWidgetItem(text))
-        self.mat_table.resizeColumnsToContents()
+                item = QTableWidgetItem(text)
+                if 1 <= col <= 3:
+                    item.setTextAlignment(int(Qt.AlignmentFlag.AlignRight
+                                              | Qt.AlignmentFlag.AlignVCenter))
+                if tip:
+                    item.setToolTip(tip)  # hover a row for the source/basis
+                self.mat_table.setItem(row, col, item)
+        # ID last at a modest width (drag to widen; full id in the tooltip).
+        self.mat_table.setColumnWidth(4, 90)
 
     def _refresh_obstacles(self) -> None:
         self.ob_table.setRowCount(len(VALID_OBSTACLE_TYPES))

@@ -94,6 +94,7 @@ from rfbui.export_dialog import ExportDialog
 from rfbui.antenna_panel import AntennaManagerPanel
 from rfbui.wall_obstacle_panel import WallObstacleManagerPanel
 from rfbui.survey_panel import SurveyPanel
+from rfbui.layers_panel import LayerPanel
 
 __all__ = [
     "MainWindow",
@@ -234,25 +235,14 @@ class MainWindow(QMainWindow):
         # ---- layer checkboxes (spec §7): visibility ONLY, never dirty ----
         layer_dock = QDockWidget("Layers", self)
         layer_dock.setObjectName("layers_dock")
-        layer_widget = QWidget(layer_dock)
-        layer_layout = QVBoxLayout(layer_widget)
-        self.layer_checks: dict[str, QCheckBox] = {}
         # heatmap (Signal) and cci checkboxes live on the Signal Strength tab,
-        # not here — see _build_signal_dock.
-        for layer in LAYERS:
-            if layer in ("heatmap", "cci"):
-                continue
-            box = QCheckBox(LAYER_LABELS[layer], layer_widget)
-            box.setObjectName(f"layer_{layer}")
-            box.setChecked(True)
-            box.toggled.connect(
-                lambda checked, name=layer: self.canvas.set_layer_visible(
-                    name, bool(checked)
-                )
-            )
-            layer_layout.addWidget(box)
-            self.layer_checks[layer] = box
-        layer_dock.setWidget(layer_widget)
+        # not here — see _build_signal_dock. Cards keep objectName layer_<key>.
+        self.layer_panel = LayerPanel(
+            {k: LAYER_LABELS[k] for k in LAYERS if k not in ("heatmap", "cci")},
+            on_toggle=lambda name, visible: self.canvas.set_layer_visible(name, visible),
+            parent=layer_dock)
+        self.layer_checks: dict[str, QCheckBox] = dict(self.layer_panel.checks)
+        layer_dock.setWidget(self.layer_panel)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, layer_dock)
 
         # ---- AP dock (non-modal; QTableView + APTableModel). v1.5: LEFT
@@ -636,6 +626,7 @@ class MainWindow(QMainWindow):
                     checked = bool(stored)
             box.setChecked(checked)
             box.blockSignals(False)
+        self.layer_panel.sync_styles()  # dim hidden layers after a silent sync
         # Band filters: the canvas already loaded them from view_state.
         for band, box in getattr(self, "band_checks", {}).items():
             box.blockSignals(True)
