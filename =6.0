@@ -1,0 +1,2 @@
+Requirement already satisfied: numpy in ./.venv_rfb/lib/python3.12/site-packages (2.5.5)
+Requirement already satisfied: PyYAML in ./.venv_rfb/lib/python3.12/site-packages (6.0.5)

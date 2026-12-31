@@ -1,0 +1,41 @@
+# RFBench — wireless design workbench
+#
+# Install everything (GUI + PDF export + test tooling):
+#     pip install -r requirements.txt
+#
+# Headless engine only (no Qt, no WSLg needed):
+#     pip install numpy>=1.26 PyYAML>=6.0
+#
+# The pyproject.toml declares these as optional extras:
+#     pip install -e .                # core (headless engine)
+#     pip install -e ".[gui]"         # + PyQt6 desktop GUI
+#     pip install -e ".[export]"      # + WeasyPrint PDF export
+#     pip install -e ".[dev]"         # + pytest
+#     pip install -e ".[all]"         # everything
+#
+# WeasyPrint also needs system libraries on Linux/WSL (one-time):
+#     sudo apt-get install -y libpango-1.0-0 libpangocairo-1.0-0 \
+#       libgdk-pixbuf2.0-0 libffi-dev shared-mime-info
+
+# =====================================================================
+# Core — headless RF engine (rfbengine/): pure NumPy + stdlib + PyYAML.
+# No Qt, no Ollama, no display stack required.
+# =====================================================================
+numpy>=1.26
+PyYAML>=6.0
+
+# =====================================================================
+# GUI extra (rfbui/): PyQt6 desktop GUI. Optional — headless CI machines
+# without WSLg can install/test the engine alone without this.
+# =====================================================================
+PyQt6>=6.5
+
+# =====================================================================
+# Export extra: WeasyPrint HTML→PDF (headless-safe, no X display needed).
+# =====================================================================
+weasyprint>=60
+
+# =====================================================================
+# Dev/test tooling: pytest for engine + UI tests.
+# =====================================================================
+pytest>=8
