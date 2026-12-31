@@ -602,6 +602,8 @@ class CanvasView(QGraphicsView):
         self.tool: Tool = Tool.PAN
         self.grid_snap_enabled: bool = True
         self.grid_snap_ft: float = 1.0
+        #: Ctrl+arrow nudge step for moving a selected entity (ft).
+        self.nudge_step_ft: float = 0.5
         #: Injectable: pixels-span -> known real distance in feet (calibration).
         self.known_distance_provider: Optional[Callable[[float], float]] = None
         self.min_rssi_dbm: float = -67.0
@@ -1051,6 +1053,16 @@ class CanvasView(QGraphicsView):
                     self.undo_stack.redo()
                 event.accept()
                 return
+        if ctrl and key in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                            Qt.Key.Key_Up, Qt.Key.Key_Down):
+            # Nudge the selected entity precisely (undoable).
+            if self._selection is not None and self._floor is not None:
+                kind, ent_id = self._selection
+                rec = self._find_entity(kind, ent_id)
+                if rec is not None:
+                    self._nudge_selected(kind, rec, key)
+                    event.accept()
+                    return
         if key == Qt.Key.Key_Escape:
             self._cancel_pending()
             event.accept()
@@ -1310,6 +1322,14 @@ class CanvasView(QGraphicsView):
         item.setPos(0, 0)
         self._register_layer_item("floor_image", item)
         self._rescale_image_item()
+        # Expand the scene rect to cover the imported image. After "New
+        # Project" the calibration is a 1x1 px blank floor, so the scene rect
+        # is 1x1 feet — far too small for a real floor plan. Without this the
+        # Pan tool (ScrollHandDrag) has nowhere to drag within.
+        if self._floor is not None:
+            fpp = self._floor.calibration.feet_per_pixel
+            self._scene.setSceneRect(0, 0, image.width() * fpp,
+                                     image.height() * fpp)
 
     # -- walls (angle snap + endpoint/grid snap, spec §6)
 
@@ -1558,6 +1578,50 @@ class CanvasView(QGraphicsView):
             if ap.id == ent_id:
                 return ap
         return None
+
+    def _nudge_selected(self, kind: str, rec, key) -> None:
+        """Move the selected entity by one nudge step (undoable).
+
+        Ctrl+Left/Right/Up/Down shifts the entity by ``nudge_step_ft`` in the
+        corresponding direction. Works for AP, obstacle, wall, and zone entities.
+        """
+        step = self.nudge_step_ft
+        dx = dy = 0.0
+        if key == Qt.Key.Key_Left:
+            dx = -step
+        elif key == Qt.Key.Key_Right:
+            dx = step
+        elif key == Qt.Key.Key_Up:
+            dy = -step
+        elif key == Qt.Key.Key_Down:
+            dy = step
+        else:
+            return
+
+        if kind == "ap":
+            old = (rec.x_ft, rec.y_ft)
+            new = (rec.x_ft + dx, rec.y_ft + dy)
+            self._push(APPositionCommand(rec, old, new))
+            self._refresh_ap_items(rec)
+        elif kind == "obstacle":
+            self._push(EntityPropertyCommand(
+                self, kind, rec,
+                {"x_ft": rec.x_ft + dx, "y_ft": rec.y_ft + dy}))
+        elif kind == "wall":
+            new_points = [[p[0] + dx, p[1] + dy] for p in rec.points_ft]
+            self._push(EntityPropertyCommand(
+                self, kind, rec, {"points_ft": new_points}))
+        elif kind == "zone":
+            new_poly = [[p[0] + dx, p[1] + dy] for p in rec.polygon_ft]
+            self._push(EntityPropertyCommand(
+                self, kind, rec, {"polygon_ft": new_poly}))
+        else:
+            return
+
+        self._mark_tensor()
+        self._after_property_edit(kind, rec)
+        self.status_message.emit(
+            f"moved {kind} {rec.id} ({dx:+.2f}, {dy:+.2f}) ft")
 
     # -- measure / ruler
 
