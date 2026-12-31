@@ -762,6 +762,12 @@ class CanvasView(QGraphicsView):
             self._floor.view_state.floor_lock = False
             self.status_message.emit("floor unlocked for recalibration")
 
+    def lock_floor(self) -> None:
+        """Lock the floor plan so calibration cannot be changed."""
+        if self._floor is not None:
+            self._floor.view_state.floor_lock = True
+            self.status_message.emit("floor locked")
+
     # ------------------------------------------------------------- view / zoom
 
     def reset_view(self) -> None:

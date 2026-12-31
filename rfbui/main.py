@@ -515,14 +515,19 @@ class MainWindow(QMainWindow):
             action.setChecked(value == current)
 
     def _on_unlock_toggled(self, _checked: bool = False) -> None:
+        """Toggle floor lock state: lock when unlocked, unlock when locked."""
         if self.canvas.floor_locked:
             self.canvas.unlock_floor()
+        else:
+            self.canvas.lock_floor()
         self._sync_unlock_action()
 
     def _sync_unlock_action(self) -> None:
-        """Best-effort sync of the Unlock Floor action with the floor lock."""
+        """Sync the floor lock action's text/checked state with the floor lock."""
+        locked = self.canvas.floor_locked
         self.unlock_action.blockSignals(True)
-        self.unlock_action.setChecked(self.canvas.floor_locked)
+        self.unlock_action.setText("Lock Floor" if locked else "Unlock Floor")
+        self.unlock_action.setChecked(locked)
         self.unlock_action.blockSignals(False)
 
     # ------------------------------------------------------------------ project
