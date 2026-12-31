@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""RFBench v1.6 — algorithmic optimization panel (replaces the VLM tab).
+"""RFBench v1.6 — algorithmic optimization panel.
 
 :class:`AlgorithmOptimizationPanel` is a ``QDockWidget`` that drives the
 :mod:`rfbengine.algo_opt` simulated-annealing optimizer **off the GUI thread**:
@@ -18,10 +18,8 @@
   button calls ``loop.revert_to_best(floor)`` and refreshes the canvas the
   same way.
 
-No VLM proposer, no model-path label, no PNG render: the v1.6 optimization
-path is deterministic headless NumPy (goal v1.6 §5). ``rfbengine/vlm.py``
-and ``rfbengine/optimizer.py`` remain importable for backward compatibility
-but are NOT wired to this tab. Nothing outside ``rfbui/`` imports Qt.
+The optimization path is deterministic headless NumPy (goal v1.6 §5).
+Nothing outside ``rfbui/`` imports Qt.
 """
 
 from __future__ import annotations
@@ -423,9 +421,9 @@ def _algo_opt_module() -> Any:
 def _load_algo_config(path: str) -> dict:
     """Load config.yaml for the label; {} on any failure (label degrades)."""
     try:
-        import rfbengine.vlm as vlm
+        from rfbengine.config import load_config
 
-        cfg = vlm.load_config(path)
+        cfg = load_config(path)
     except Exception:  # noqa: BLE001 — missing module/config must degrade gracefully
         return {}
     return cfg if isinstance(cfg, dict) else {}

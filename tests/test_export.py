@@ -336,17 +336,6 @@ def test_html_report_metrics_summary_and_schedule_table():
     assert "ap-x" in html
 
 
-def test_html_report_vlm_notes_str_list_and_dict():
-    project = make_project(floors=[make_floor("floor_1"), make_floor("floor_2")])
-    html = ex.build_html_report(project, vlm_notes="move ap-1 west")
-    assert "move ap-1 west" in html
-    html = ex.build_html_report(project, vlm_notes=["note one", "note two"])
-    assert "note one" in html and "note two" in html
-    html = ex.build_html_report(project,
-                                 vlm_notes={"floor_1": "floor one note"})
-    assert "floor one note" in html
-
-
 def test_html_report_escapes_user_text():
     project = make_project(site_name="Site <b>Risk</b> & Co")
     html = ex.build_html_report(project)

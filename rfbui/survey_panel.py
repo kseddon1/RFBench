@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -69,6 +69,20 @@ from rfbengine.survey import (
     proposal_to_rf_calibration,
     save_survey,
 )
+from rfbui.ui_style import (
+    PANEL_QSS,
+    Tile as _Tile,
+    button as _button,
+    card as _card,
+    divider as _divider,
+    empty_state as _empty,
+    field as _field,
+    fit_table as _fit_table,
+    hint as _hint,
+    repolish as _repolish,
+    section_header,
+    title as _title,
+)
 from rfbui.wlanscope_client import (
     WlanscopeClient,
     WlanscopeError,
@@ -87,6 +101,49 @@ PROPOSAL_COLUMNS = ("material", "band", "delta_db", "points", "status")
 #: Walk-source combo entry for typed readings (goal R13b).
 MANUAL_SOURCE = "Manual entry"
 _UNMAPPED = "— unmapped —"
+
+
+# ------------------------------------------------------------ presentation
+
+_WALK_OFF_TEXT = "Start walk survey"
+_WALK_ON_TEXT = "●  Walking — click the canvas where you stand"
+
+_SURVEY_QSS = """
+QLabel#applied_label[state="on"] {
+    color: #065f46; background: #d1fae5; border: 1px solid #6ee7b7;
+    border-radius: 6px; padding: 4px 8px; font-weight: 600;
+}
+QLabel#applied_label[state="off"] {
+    color: #475569; background: #f1f5f9; border: 1px solid #e2e8f0;
+    border-radius: 6px; padding: 4px 8px;
+}
+QLabel#survey_status_label {
+    color: #1e3a8a; background: #eff6ff; border: 1px solid #bfdbfe;
+    border-radius: 6px; padding: 6px 8px;
+}
+QPushButton[variant="walk"] {
+    background: #ffffff; color: #0f766e; font-weight: 600;
+    border: 1px solid #0f766e; border-radius: 6px; padding: 6px 12px;
+}
+QPushButton[variant="walk"]:hover { background: #f0fdfa; }
+QPushButton[variant="walk"]:checked {
+    background: #f59e0b; color: #ffffff; border-color: #d97706;
+}
+QPushButton[variant="walk"]:disabled { color: #cbd5e1; border-color: #e2e8f0; }
+"""
+
+
+def _nice_time(iso: Optional[str]) -> str:
+    """``2026-12-31T21:44:54+00:00`` -> ``2026-12-31 21:44 UTC`` (best effort)."""
+    if not iso:
+        return "?"
+    try:
+        dt = datetime.fromisoformat(str(iso))
+    except ValueError:
+        return str(iso)
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return dt.strftime("%Y-%m-%d %H:%M")
 
 
 # ------------------------------------------------------------------- seams
@@ -216,162 +273,274 @@ class SurveyPanel(QDockWidget):
     # ------------------------------------------------------------ building
 
     def _build_ui(self) -> None:
+        """Step-by-step card layout (same visual language as the Layers and
+        Signal Strength tabs). Widget attributes / objectNames are the
+        contract with MainWindow and the tests; only presentation lives here."""
         body = QWidget(self)
+        body.setStyleSheet(PANEL_QSS + _SURVEY_QSS)
         lay = QVBoxLayout(body)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
 
-        # --- survey file ---
-        file_box = QGroupBox("Survey file", body)
-        fl = QHBoxLayout(file_box)
-        self.path_label = QLabel("(none)", file_box)
+        intro = _hint("Measure real signal on site, then fit per-material wall "
+                      "losses so the heatmap matches what you measured.", body)
+        lay.addWidget(intro)
+
+        # --- 1. survey file ---
+        lay.addWidget(section_header("1 · Survey file", body))
+        file_card = _card(body)
+        fl = QVBoxLayout(file_card)
+        fl.setContentsMargins(12, 10, 12, 10)
+        fl.setSpacing(6)
+        self.path_label = QLabel("(none)", file_card)
         self.path_label.setObjectName("survey_path_label")
-        self.new_button = QPushButton("New…", file_box)
-        self.open_button = QPushButton("Open…", file_box)
+        self.path_label.setProperty("role", "title")
+        fl.addWidget(self.path_label)
+        self.file_hint = _hint("", file_card)
+        fl.addWidget(self.file_hint)
+        frow = QHBoxLayout()
+        self.new_button = _button("New…", "secondary", file_card)
+        self.open_button = _button("Open…", "secondary", file_card)
         self.new_button.clicked.connect(self._on_new)
         self.open_button.clicked.connect(self._on_open)
-        fl.addWidget(self.path_label, 1)
-        fl.addWidget(self.new_button)
-        fl.addWidget(self.open_button)
-        lay.addWidget(file_box)
+        frow.addWidget(self.new_button)
+        frow.addWidget(self.open_button)
+        frow.addStretch(1)
+        fl.addLayout(frow)
+        lay.addWidget(file_card)
 
-        # --- sensors ---
-        sens_box = QGroupBox("Sensors (wlanscope nodes)", body)
-        sl = QVBoxLayout(sens_box)
-        self.sensor_table = QTableWidget(0, len(SENSOR_COLUMNS), sens_box)
+        # --- 2. collect: fixed sensors ---
+        lay.addWidget(section_header("2 · Collect measurements", body))
+        sens_card = _card(body)
+        sl = QVBoxLayout(sens_card)
+        sl.setContentsMargins(12, 10, 12, 10)
+        sl.setSpacing(6)
+        sl.addWidget(_title("Fixed sensors", sens_card))
+        sl.addWidget(_hint("wlanscope nodes at known positions, polled over "
+                           "the network.", sens_card))
+        self.sensor_table = QTableWidget(0, len(SENSOR_COLUMNS), sens_card)
         self.sensor_table.setObjectName("sensor_table")
         self.sensor_table.setHorizontalHeaderLabels(
             ["Use", "Sensor", "Host[:port]", "Token env var", "Role", "Band", "X ft", "Y ft"])
         self.sensor_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
         self.sensor_table.itemChanged.connect(self._on_sensor_item_changed)
+        self.sensor_empty = _empty("No sensors yet. Add one for each wlanscope "
+                                   "node you want to poll.", sens_card)
+        sl.addWidget(self.sensor_empty)
         sl.addWidget(self.sensor_table)
         row = QHBoxLayout()
-        self.add_sensor_button = QPushButton("Add sensor", sens_box)
-        self.remove_sensor_button = QPushButton("Remove", sens_box)
+        self.add_sensor_button = _button("+ Add sensor", "secondary", sens_card)
+        self.remove_sensor_button = _button("Remove", "secondary", sens_card)
         self.add_sensor_button.clicked.connect(self._on_add_sensor)
         self.remove_sensor_button.clicked.connect(self._on_remove_sensor)
         row.addWidget(self.add_sensor_button)
         row.addWidget(self.remove_sensor_button)
         row.addStretch(1)
         sl.addLayout(row)
+        sl.addWidget(_divider(sens_card))
         crow = QHBoxLayout()
-        crow.addWidget(QLabel("Window (s):", sens_box))
-        self.window_spin = QDoubleSpinBox(sens_box)
+        crow.addWidget(_field("Listen for", sens_card))
+        self.window_spin = QDoubleSpinBox(sens_card)
         self.window_spin.setObjectName("collect_window_spin")
         self.window_spin.setRange(2.0, 3600.0)
+        self.window_spin.setDecimals(0)
+        self.window_spin.setSuffix(" s")
         self.window_spin.setValue(self.config["collection_window_s"])
         crow.addWidget(self.window_spin)
-        self.collect_button = QPushButton("Collect (fixed)", sens_box)
+        crow.addStretch(1)
+        sl.addLayout(crow)
+        brow = QHBoxLayout()
+        self.collect_button = _button("Collect", "primary", sens_card)
         self.collect_button.setObjectName("collect_button")
-        self.stop_button = QPushButton("Stop", sens_box)
+        self.stop_button = _button("Stop", "secondary", sens_card)
         self.collect_button.clicked.connect(self.start_collection)
         self.stop_button.clicked.connect(self.request_stop)
-        crow.addWidget(self.collect_button)
-        crow.addWidget(self.stop_button)
-        sl.addLayout(crow)
-        lay.addWidget(sens_box)
+        brow.addWidget(self.collect_button, 1)
+        brow.addWidget(self.stop_button)
+        sl.addLayout(brow)
+        lay.addWidget(sens_card)
 
-        # --- walk mode ---
-        walk_box = QGroupBox("Walk survey", body)
-        wl = QFormLayout(walk_box)
-        self.walk_button = QPushButton("Walk mode (stamp on canvas)", walk_box)
-        self.walk_button.setObjectName("walk_button")
-        self.walk_button.setCheckable(True)
-        self.walk_button.toggled.connect(self._on_walk_toggled)
-        wl.addRow(self.walk_button)
-        self.walk_source_combo = QComboBox(walk_box)
+        # --- 2b. collect: walk survey ---
+        walk_card = _card(body)
+        wv = QVBoxLayout(walk_card)
+        wv.setContentsMargins(12, 10, 12, 10)
+        wv.setSpacing(6)
+        wv.addWidget(_title("Walk survey", walk_card))
+        wv.addWidget(_hint("Stand somewhere, click that spot on the canvas, and "
+                           "a reading is recorded there.", walk_card))
+        wl = QFormLayout()
+        wl.setContentsMargins(0, 2, 0, 2)
+        wl.setHorizontalSpacing(8)
+        wl.setVerticalSpacing(6)
+        self.walk_source_combo = QComboBox(walk_card)
         self.walk_source_combo.setObjectName("walk_source_combo")
-        wl.addRow("Source:", self.walk_source_combo)
-        self.walk_target_combo = QComboBox(walk_box)
+        wl.addRow(_field("Source", walk_card), self.walk_source_combo)
+        self.walk_target_combo = QComboBox(walk_card)
         self.walk_target_combo.setObjectName("walk_target_combo")
         self.walk_target_combo.setEditable(True)  # type a BSSID not yet heard
         self.walk_target_combo.currentIndexChanged.connect(self._sync_walk_band)
-        wl.addRow("Target BSSID:", self.walk_target_combo)
-        self.walk_band_combo = QComboBox(walk_box)
+        wl.addRow(_field("Target BSSID", walk_card), self.walk_target_combo)
+        for combo in (self.walk_source_combo, self.walk_target_combo):
+            # Don't let a long BSSID / host entry widen the whole sidebar.
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
+        self.walk_band_combo = QComboBox(walk_card)
         self.walk_band_combo.setObjectName("walk_band_combo")
         for b in VALID_BANDS:
             self.walk_band_combo.addItem(f"{b} GHz", b)
-        wl.addRow("Band:", self.walk_band_combo)
-        lay.addWidget(walk_box)
+        wl.addRow(_field("Band", walk_card), self.walk_band_combo)
+        wv.addLayout(wl)
+        self.walk_button = _button(_WALK_OFF_TEXT, "walk", walk_card)
+        self.walk_button.setObjectName("walk_button")
+        self.walk_button.setCheckable(True)
+        self.walk_button.toggled.connect(self._on_walk_toggled)
+        self.walk_button.toggled.connect(self._style_walk_button)
+        wv.addWidget(self.walk_button)
+        lay.addWidget(walk_card)
 
-        # --- targets ---
-        tgt_box = QGroupBox("Observed BSSIDs → design APs", body)
-        tl = QVBoxLayout(tgt_box)
-        self.target_table = QTableWidget(0, len(TARGET_COLUMNS), tgt_box)
+        # --- 3. map BSSIDs to design APs ---
+        lay.addWidget(section_header("3 · Match BSSIDs to APs", body))
+        tgt_card = _card(body)
+        tl = QVBoxLayout(tgt_card)
+        tl.setContentsMargins(12, 10, 12, 10)
+        tl.setSpacing(6)
+        tl.addWidget(_hint("Pick the design AP that broadcasts each observed "
+                           "BSSID. Unmapped BSSIDs are ignored by the fit.", tgt_card))
+        self.target_table = QTableWidget(0, len(TARGET_COLUMNS), tgt_card)
         self.target_table.setObjectName("target_table")
         self.target_table.setHorizontalHeaderLabels(
             ["BSSID", "SSID", "Band", "Ch", "Median dBm", "Points", "Design AP"])
         self.target_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.target_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
+        self.target_empty = _empty("Nothing heard yet. BSSIDs appear here after "
+                                   "you collect or walk.", tgt_card)
+        tl.addWidget(self.target_empty)
         tl.addWidget(self.target_table)
-        lay.addWidget(tgt_box)
+        lay.addWidget(tgt_card)
 
-        # --- fit / proposal ---
-        fit_box = QGroupBox("Calibration", body)
-        fb = QVBoxLayout(fit_box)
+        # --- 4. fit & apply ---
+        lay.addWidget(section_header("4 · Fit & apply", body))
+        fit_card = _card(body)
+        fb = QVBoxLayout(fit_card)
+        fb.setContentsMargins(12, 10, 12, 10)
+        fb.setSpacing(6)
         frow = QHBoxLayout()
-        self.fit_button = QPushButton("Fit", fit_box)
+        self.fit_button = _button("Fit", "secondary", fit_card)
         self.fit_button.setObjectName("fit_button")
-        self.apply_button = QPushButton("Apply", fit_box)
+        self.apply_button = _button("Apply", "primary", fit_card)
         self.apply_button.setObjectName("apply_button")
-        self.clear_cal_button = QPushButton("Clear calibration", fit_box)
-        self.clear_cal_button.setObjectName("clear_calibration_button")
         self.fit_button.clicked.connect(self.fit)
         self.apply_button.clicked.connect(self.apply)
-        self.clear_cal_button.clicked.connect(self.clear_calibration)
-        frow.addWidget(self.fit_button)
-        frow.addWidget(self.apply_button)
-        frow.addWidget(self.clear_cal_button)
+        frow.addWidget(self.fit_button, 1)
+        frow.addWidget(self.apply_button, 1)
         fb.addLayout(frow)
-        self.proposal_table = QTableWidget(0, len(PROPOSAL_COLUMNS), fit_box)
+
+        # Result tiles (filled by _refresh_proposal; hidden until a fit).
+        self.fit_summary = QFrame(fit_card)
+        self.fit_summary.setObjectName("fit_summary")
+        tiles = QHBoxLayout(self.fit_summary)
+        tiles.setContentsMargins(0, 2, 0, 2)
+        tiles.setSpacing(6)
+        self._tile_points = _Tile("Points", self.fit_summary)
+        self._tile_before = _Tile("RMSE before", self.fit_summary)
+        self._tile_after = _Tile("RMSE after", self.fit_summary)
+        for t in (self._tile_points, self._tile_before, self._tile_after):
+            tiles.addWidget(t, 1)
+        fb.addWidget(self.fit_summary)
+
+        self.proposal_table = QTableWidget(0, len(PROPOSAL_COLUMNS), fit_card)
         self.proposal_table.setObjectName("proposal_table")
         self.proposal_table.setHorizontalHeaderLabels(
             ["Material", "Band", "Δ loss (dB)", "Points", "Status"])
         self.proposal_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.proposal_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
+        self.proposal_empty = _empty("Run Fit to propose a loss adjustment for "
+                                     "each wall material and band.", fit_card)
+        fb.addWidget(self.proposal_empty)
         fb.addWidget(self.proposal_table)
-        self.stats_label = QLabel("", fit_box)
+        self.stats_label = _hint("", fit_card)
         self.stats_label.setObjectName("stats_label")
-        self.stats_label.setWordWrap(True)
         fb.addWidget(self.stats_label)
-        self.diag_label = QLabel("", fit_box)
+        self.diag_label = _hint("", fit_card)
         self.diag_label.setObjectName("diagnostics_label")
-        self.diag_label.setWordWrap(True)
         fb.addWidget(self.diag_label)
-        self.applied_label = QLabel("", fit_box)
+        fb.addWidget(_divider(fit_card))
+        arow = QHBoxLayout()
+        self.applied_label = QLabel("", fit_card)
         self.applied_label.setObjectName("applied_label")
         self.applied_label.setWordWrap(True)
-        fb.addWidget(self.applied_label)
-        note = QLabel("Applied deltas drive the Signal and CCI layers only; "
-                      "metrics, export and the optimizer use the raw catalog.", fit_box)
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #64748b;")
-        fb.addWidget(note)
-        lay.addWidget(fit_box)
+        self.applied_label.setProperty("state", "off")
+        arow.addWidget(self.applied_label, 1)
+        self.clear_cal_button = _button("Clear", "danger", fit_card)
+        self.clear_cal_button.setObjectName("clear_calibration_button")
+        self.clear_cal_button.setToolTip("Remove the applied calibration "
+                                         "(back to raw catalog losses)")
+        self.clear_cal_button.clicked.connect(self.clear_calibration)
+        arow.addWidget(self.clear_cal_button, 0, Qt.AlignmentFlag.AlignTop)
+        fb.addLayout(arow)
+        fb.addWidget(_hint("Applied deltas drive the Signal and CCI layers only; "
+                           "metrics, export and the optimizer use the raw catalog.",
+                           fit_card))
+        lay.addWidget(fit_card)
 
-        # --- measured layer colouring ---
-        mrow = QHBoxLayout()
-        mrow.addWidget(QLabel("Measured layer colour:", body))
-        self.color_mode_combo = QComboBox(body)
+        # --- display: measured layer colouring ---
+        lay.addWidget(section_header("Display", body))
+        disp_card = _card(body)
+        dl = QVBoxLayout(disp_card)
+        dl.setContentsMargins(12, 10, 12, 10)
+        dl.setSpacing(4)
+        dl.addWidget(_field("Colour measured points by", disp_card))
+        self.color_mode_combo = QComboBox(disp_card)
         self.color_mode_combo.setObjectName("measured_color_mode")
         self.color_mode_combo.addItem("RSSI", "rssi")
-        self.color_mode_combo.addItem("Residual (measured − predicted, receiver gain removed)",
-                                      "residual")
+        self.color_mode_combo.addItem("Residual vs prediction", "residual")
+        self.color_mode_combo.setItemData(
+            1, "Measured − predicted dBm, with each receiver's fitted gain removed.\n"
+               "Purple = stronger than predicted, orange = weaker.",
+            Qt.ItemDataRole.ToolTipRole)
         self.color_mode_combo.currentIndexChanged.connect(lambda _i: self.refresh_measured())
-        mrow.addWidget(self.color_mode_combo, 1)
-        lay.addLayout(mrow)
+        dl.addWidget(self.color_mode_combo)
+        lay.addWidget(disp_card)
 
         self.status_label = QLabel("", body)
         self.status_label.setObjectName("survey_status_label")
         self.status_label.setWordWrap(True)
+        self.status_label.setVisible(False)
         lay.addWidget(self.status_label)
         lay.addStretch(1)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(body)
         self.setWidget(scroll)
+
+    # -------------------------------------------------------- presentation
+
+    def _style_walk_button(self, on: bool) -> None:
+        self.walk_button.setText(_WALK_ON_TEXT if on else _WALK_OFF_TEXT)
+        _repolish(self.walk_button)
+
+    def _sync_chrome(self) -> None:
+        """Empty states, table heights and the file hint follow the data."""
+        for lab in (self.stats_label, self.diag_label):
+            lab.setVisible(bool(lab.text()))
+        for table, empty in ((self.sensor_table, self.sensor_empty),
+                             (self.target_table, self.target_empty),
+                             (self.proposal_table, self.proposal_empty)):
+            _fit_table(table, empty)
+        if self._survey is None:
+            self.file_hint.setText("Create a survey file or open an existing one "
+                                   "to start.")
+        else:
+            n = len(self._survey.samples)
+            where = self._survey_path or "not saved yet"
+            self.file_hint.setText(f"{n} sample(s) · {where}")
+            self.file_hint.setToolTip(where)
 
     # ----------------------------------------------------------- properties
 
@@ -801,6 +970,7 @@ class SurveyPanel(QDockWidget):
         self.refresh_measured()
         self.path_label.setText(os.path.basename(self._survey_path) if self._survey_path
                                 else ("(unsaved)" if self._survey else "(none)"))
+        self._sync_chrome()
 
     def _refresh_sensors(self) -> None:
         self._loading_sensors = True
@@ -842,6 +1012,7 @@ class SurveyPanel(QDockWidget):
                 self.sensor_table.setCellWidget(row, SENSOR_COLUMNS.index("band"), band)
         finally:
             self._loading_sensors = False
+        self._sync_chrome()
 
     def _refresh_walk_sources(self) -> None:
         # Keep the user's choice, unless "Manual entry" was only selected
@@ -895,6 +1066,7 @@ class SurveyPanel(QDockWidget):
                 lambda _i, b=t.bssid, w=combo: self.set_target_ap(b, w.currentData()))
             self.target_table.setCellWidget(row, TARGET_COLUMNS.index("ap"), combo)
         self._refresh_walk_targets()
+        self._sync_chrome()
 
     def _refresh_walk_targets(self) -> None:
         """Walk target choices: every known BSSID (mapped first)."""
@@ -935,11 +1107,18 @@ class SurveyPanel(QDockWidget):
         for r, vals in enumerate(rows):
             for c, v in enumerate(vals):
                 self.proposal_table.setItem(r, c, QTableWidgetItem(v))
+        self.fit_summary.setVisible(prop is not None)
         if prop is None:
             self.stats_label.setText("")
             self.diag_label.setText("")
         else:
             st = prop.stats
+            before, after = st["rmse_before_db"], st["rmse_applied_db"]
+            self._tile_points.set(str(st["n_points"]))
+            self._tile_before.set(f"{before:.1f} dB")
+            self._tile_after.set(f"{after:.1f} dB",
+                                 "good" if after < before - 0.05
+                                 else "bad" if after > before + 0.05 else "")
             excl = ", ".join(f"{k} {v}" for k, v in sorted(st["excluded_by_reason"].items()))
             self.stats_label.setText(
                 f"{st['n_points']} point(s) fitted"
@@ -958,10 +1137,14 @@ class SurveyPanel(QDockWidget):
         if cal:
             n = sum(len(v) for v in cal.get("material_deltas_db", {}).values())
             self.applied_label.setText(
-                f"Applied: {n} material×band delta(s) from floor "
-                f"{cal.get('source_floor_id', '?')} at {cal.get('applied_at', '?')}.")
+                f"✓ Applied: {n} material×band delta(s) from floor "
+                f"{cal.get('source_floor_id', '?')} · {_nice_time(cal.get('applied_at'))}")
+            self.applied_label.setProperty("state", "on")
         else:
             self.applied_label.setText("Applied: none (raw catalog losses).")
+            self.applied_label.setProperty("state", "off")
+        _repolish(self.applied_label)
+        self._sync_chrome()
 
     def _refresh_buttons(self) -> None:
         busy = self.busy
@@ -1029,4 +1212,5 @@ class SurveyPanel(QDockWidget):
 
     def _status(self, msg: str) -> None:
         self.status_label.setText(msg)
+        self.status_label.setVisible(bool(msg))
         self.status_message.emit(msg)

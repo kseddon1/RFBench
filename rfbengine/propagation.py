@@ -16,7 +16,12 @@ bands produce NO radio slice) and every grid cell ``(i, j)``::
 * **FSPL** mirrors ``geometry.fspl_db`` exactly, evaluated vectorized with the
   same float64 association: ``20*log10(d_m) + 20*log10(f_MHz) - 27.55`` with
   ``d_m = max(d_ft, FSPL_DISTANCE_EPS_FT) * FT_PER_M`` (1 ft = 0.3048 m, the
-  only metre-facing conversion, spec §5). ``f_MHz`` is the band-qualified
+  only metre-facing conversion, spec §5). ``d_ft`` is the SLANT range
+  ``sqrt(r^2 + v^2)``: ``r`` = plan-view AP->cell distance, ``v`` = AP RF
+  mounting height (:func:`rf_mounting_height_ft` — zone-locked inside a
+  ceiling zone, else the stored ``mounting_height_ft``) minus the fixed
+  ``_CLIENT_HEIGHT_FT`` (5 ft). Wall crossings and the azimuth pattern stay
+  2-D (plan view); only the path length gains the vertical term. ``f_MHz`` is the band-qualified
   channel center frequency resolved through the channel-catalog authority
   (``ChannelCatalog.resolve((band, channel))``); unknown/ambiguous ids raise
   ``ValueError`` there (spec §8 — catalog is the channel authority).
@@ -99,7 +104,14 @@ from typing import Optional, Sequence
 import numpy as np
 
 from rfbengine.geometry import FSPL_DISTANCE_EPS_FT, FT_PER_M
-from rfbengine.floor import APRecord, FloorDesign, Obstacle, VALID_BANDS, Wall
+from rfbengine.floor import (
+    APRecord,
+    FloorDesign,
+    Obstacle,
+    VALID_BANDS,
+    Wall,
+    effective_mounting_height,
+)
 from rfbengine.channels import ChannelCatalog, default_channels_path
 
 __all__ = [
@@ -107,6 +119,7 @@ __all__ = [
     "compute_signal_dirty",
     "compute_cci",
     "ap_signal_block",
+    "rf_mounting_height_ft",
     "CCI_DEFAULT_MIN_RSSI_DBM",
     "grid_dims",
     "floor_loss_segments",
@@ -119,6 +132,26 @@ __all__ = [
 
 # A lossy segment as a plain tuple: (x1_ft, y1_ft, x2_ft, y2_ft, material_id).
 Segment = tuple[float, float, float, float, str]
+
+#: Default client/device height above the floor (ft). Used by the slant-range
+#: FSPL model: vertical separation = AP RF mounting height - CLIENT_HEIGHT_FT.
+_CLIENT_HEIGHT_FT: float = 5.0
+
+
+def rf_mounting_height_ft(ap: APRecord, floor: Optional[FloorDesign]) -> float:
+    """Mounting height (ft) the RF model uses for ``ap``.
+
+    Inside a ceiling zone the height is zone-locked to that zone's
+    ``ceiling_height_ft`` (same rule as :func:`floor.effective_mounting_height`);
+    outside every zone it is the AP's stored ``mounting_height_ft`` (what the AP
+    table shows and lets the user edit). ``floor=None`` -> stored value.
+    """
+    if floor is not None and floor.ceiling_zones:
+        height, zone_id = effective_mounting_height(
+            ap, floor.ceiling_zones, floor.default_ceiling_height_ft)
+        if zone_id is not None:
+            return float(height)
+    return float(ap.mounting_height_ft)
 
 
 # --------------------------------------------------------------------------- data
@@ -349,8 +382,12 @@ def _ap_block(
     x1: int,
     y1: int,
     cell: float,
+    mount_ft: Optional[float] = None,
 ) -> np.ndarray:
     """float64 (y1-y0, x1-x0) predicted RSSI for one AP over a cell block.
+
+    ``mount_ft`` is the AP's RF mounting height (see
+    :func:`rf_mounting_height_ft`); ``None`` -> the stored ``mounting_height_ft``.
 
     Cell centers: x = (j+0.5)*cell for j in [x0, x1), y = (i+0.5)*cell for
     i in [y0, y1). Fixed float64 association order throughout -> deterministic.
@@ -360,8 +397,14 @@ def _ap_block(
     dX = (np.arange(x0, x1, dtype=np.float64) + 0.5) * cell - ax  # (bx,)
     dY = ((np.arange(y0, y1, dtype=np.float64) + 0.5) * cell - ay)[:, None]  # (by, 1)
 
-    # FSPL — mirrors geometry.fspl_db association: 20log10(d_m) + 20log10(f) - 27.55
-    d_m = np.maximum(np.hypot(dX, dY), FSPL_DISTANCE_EPS_FT) * FT_PER_M
+    # FSPL over slant range including vertical separation (AP mounting height vs
+    # client height): d = sqrt(r_horizontal^2 + v^2), v = mounting_height -
+    # client height. Mirrors geometry.fspl_db association.
+    if mount_ft is None:
+        mount_ft = float(ap.mounting_height_ft)
+    vertical_sep = float(mount_ft) - _CLIENT_HEIGHT_FT
+    slant_ft = np.sqrt(dX**2 + dY**2 + vertical_sep**2)
+    d_m = np.maximum(slant_ft, FSPL_DISTANCE_EPS_FT) * FT_PER_M
     fspl = 20.0 * np.log10(d_m) + 20.0 * math.log10(freq_mhz) - 27.55
 
     # Antenna azimuth pattern gain (scalar for isotropic; array for sector).
@@ -461,7 +504,7 @@ def compute_signal(
         segs = [(seg5[:4], _band_loss(material_losses, seg5[4], band))
                 for seg5 in segs_with_ids]
         block = _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y,
-                          float(grid_ft_per_cell))
+                          float(grid_ft_per_cell), rf_mounting_height_ft(ap, floor))
         out[:, :, k] = block  # float64 -> float32 cast on assignment
     return out
 
@@ -556,7 +599,8 @@ def compute_signal_dirty(
             freq_mhz = _resolve_band_freq(ap, band, catalog)
             segs = [(seg5[:4], _band_loss(material_losses, seg5[4], band))
                     for seg5 in segs_with_ids]
-            block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell)
+            block = _ap_block(ap, freq_mhz, pattern, segs, x0, y0, x1, y1, cell,
+                              rf_mounting_height_ft(ap, floor))
             out[y0:y1, x0:x1, k] = block
             k += 1
     return out
@@ -572,9 +616,13 @@ def ap_signal_block(
     cell: float = 1.0,
     grid_y: int | None = None,
     grid_x: int | None = None,
+    floor: Optional[FloorDesign] = None,
 ) -> np.ndarray:
     """Float64 RSSI block for one enabled (AP, band) radio using precomputed
     floor context.
+
+    ``floor`` (optional) enables the ceiling-zone height lock for the
+    slant-range FSPL; without it the AP's stored ``mounting_height_ft`` is used.
 
     Resolves the band-qualified center frequency via the channel catalog, looks
     up the band's antenna pattern, and assembles per-band wall-loss segments,
@@ -608,7 +656,8 @@ def ap_signal_block(
     if grid_y is None:
         grid_y = 0
 
-    return _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y, cell)
+    return _ap_block(ap, freq_mhz, pattern, segs, 0, 0, grid_x, grid_y, cell,
+                     rf_mounting_height_ft(ap, floor))
 
 
 #: Default per-cell RSSI floor (dBm) for :func:`compute_cci` contention.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""RFBench M3 — offscreen heatmap render for the VLM loop (goal spec §10 step 1).
+"""RFBench — offscreen heatmap render (used for export-report snapshots).
 
 ``render_heatmap_png(canvas_view) -> bytes`` produces a PNG of the canvas's
 current **heatmap layer** at canvas (viewport) resolution. It is safe under
@@ -13,8 +13,8 @@ Design notes
 * The heatmap layer is addressed through ``CanvasView._layer_items["heatmap"]``
   (the canvas is M2-stable and read-only for this module). When the layer has
   no items (no tensor rendered, or ``clear_heatmap()``), the render is a valid
-  transparent PNG at viewport size — an honest "no heatmap" frame for the VLM
-  loop rather than an error.
+  transparent PNG at viewport size — an honest "no heatmap" frame rather
+  than an error.
 * ``QImage -> PNG`` goes through ``QImage.save(QBuffer, "PNG")``; the encoded
   bytes are returned as ``bytes`` (QByteArray copy).
 * Qt lives in ``rfbui/`` ONLY (hard rule); this module is imported lazily by
@@ -88,7 +88,7 @@ def render_heatmap_qimage(canvas_view) -> QImage:
 def render_heatmap_png(canvas_view) -> bytes:
     """Offscreen PNG (bytes) of the current heatmap layer at canvas resolution.
 
-    Spec §10 step 1 of the VLM loop: the render handed to the (multimodal)
-    proposer. Works headless under ``QT_QPA_PLATFORM=offscreen``.
+    Used for the export report's floor snapshots. Works headless under
+    ``QT_QPA_PLATFORM=offscreen``.
     """
     return image_to_png_bytes(render_heatmap_qimage(canvas_view))

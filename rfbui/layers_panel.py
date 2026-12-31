@@ -28,7 +28,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-__all__ = ["LayerPanel", "LAYER_GROUPS", "LAYER_DESCRIPTIONS"]
+__all__ = ["LayerPanel", "LayerCard", "LAYER_GROUPS", "LAYER_DESCRIPTIONS",
+           "CARD_QSS"]
 
 #: Section -> layer keys, top to bottom. Every non-Signal LAYERS key appears.
 LAYER_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -44,6 +45,9 @@ LAYER_DESCRIPTIONS: dict[str, str] = {
     "ap_labels": "AP markers, names and antenna direction",
     "measured": "Survey points (RSSI or residual colour)",
     "validation_pins": "Reserved — nothing is drawn on this layer yet",
+    # Signal-tab cards (rfbui.signal_panel) reuse the same card + swatch.
+    "heatmap": "Predicted signal strength from every enabled radio",
+    "cci": "Where same-channel APs overlap and compete for airtime",
 }
 
 _SWATCH_PX = 30
@@ -125,6 +129,31 @@ def _swatch(layer: str) -> QPixmap:
         p.drawPath(path.simplified())
         p.setBrush(QBrush(QColor(255, 255, 255)))
         p.drawEllipse(QPointF(15, 11), 2.2, 2.2)
+    elif layer == "heatmap":
+        # Concentric coverage rings in the canvas step colours: red (weak)
+        # outside, orange, green (strong) around a blue AP dot.
+        p.setPen(Qt.PenStyle.NoPen)
+        c = QPointF(s / 2.0, s / 2.0)
+        for radius, rgb in ((12.5, (220, 38, 38)), (9.5, (234, 88, 12)),
+                            (6.5, (34, 197, 94)), (3.8, (134, 239, 172))):
+            p.setBrush(QBrush(QColor(*rgb)))
+            p.drawEllipse(c, radius, radius)
+        p.setBrush(QBrush(QColor(37, 99, 235)))
+        p.drawEllipse(c, 1.8, 1.8)
+    elif layer == "cci":
+        # Two overlapping AP footprints; the overlap is the deep CCI violet.
+        left, right = QPointF(11, 15), QPointF(19, 15)
+        p.setPen(QPen(QColor(76, 29, 149), 1))
+        p.setBrush(QBrush(QColor(147, 197, 253, 200)))  # canvas CCI low
+        p.drawEllipse(left, 8.5, 8.5)
+        p.drawEllipse(right, 8.5, 8.5)
+        lens = QPainterPath()
+        lens.addEllipse(left, 8.5, 8.5)
+        other = QPainterPath()
+        other.addEllipse(right, 8.5, 8.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(QColor(76, 29, 149, 230)))  # canvas CCI high
+        p.drawPath(lens.intersected(other))
     p.end()
     return pm
 
@@ -172,6 +201,11 @@ class _LayerCard(QFrame):
             w.setProperty("off", off)
             w.style().unpolish(w)
             w.style().polish(w)
+
+
+#: Public aliases for reuse by other tabs (the Signal Strength panel).
+LayerCard = _LayerCard
+CARD_QSS = _CARD_QSS
 
 
 class LayerPanel(QWidget):

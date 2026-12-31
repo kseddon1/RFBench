@@ -94,7 +94,7 @@ def make_canvas(floor=None, size=(400, 300)) -> CanvasView:
 
 
 def test_render_heatmap_png_is_nonempty_png_with_magic():
-    """Spec §10 step 1: the VLM loop render is a real PNG, offscreen-safe."""
+    """The heatmap render is a real PNG, offscreen-safe."""
     floor = make_floor()
     floor.aps.append(make_ap("ap-1", x_ft=50.0, y_ft=50.0))
     cv = make_canvas(floor=floor)

@@ -78,17 +78,19 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QIcon,
     QImage,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
     QPolygonF,
+    QRadialGradient,
     QTransform,
     QUndoCommand,
 )
@@ -98,6 +100,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsItemGroup,
@@ -110,6 +113,7 @@ from PyQt6.QtWidgets import (
     QGraphicsSimpleTextItem,
     QGraphicsView,
     QGroupBox,
+    QHBoxLayout,
     QInputDialog,
     QLineEdit,
     QMenu,
@@ -120,6 +124,8 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QScrollArea,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -143,7 +149,16 @@ from rfbengine.floor import (
 )
 from rfbengine.channels import ChannelCatalog, default_channels_path
 from rfbengine.geometry import hit_test_distance, point_in_polygon, snap_angle_deg
+from rfbengine.phy_rates import he_min_sensitivity_dbm, he_phy_rate
 from rfbengine.propagation import compute_signal, grid_dims
+from rfbui.toolbar_icons import toolbar_icon
+from rfbui.ui_style import PANEL_QSS
+from rfbui.ui_style import Tile as UiTile
+from rfbui.ui_style import button as ui_button
+from rfbui.ui_style import card as ui_card
+from rfbui.ui_style import hint as ui_hint
+from rfbui.ui_style import style_table as ui_style_table
+from rfbui.ui_style import title as ui_title
 
 __all__ = [
     "Tool",
@@ -262,18 +277,27 @@ _WALL_PEN.setCosmetic(True)  # stroke width stays constant on screen at any zoom
 #: Obstacles/zones keep the v1.4 slate stroke (goal only re-colors walls).
 _ENTITY_PEN = QPen(QColor(51, 65, 85), 2)
 _ENTITY_PEN.setCosmetic(True)
-_AP_MARKER_PEN = QPen(QColor(30, 58, 138), 1)
+#: AP badge rim (white, so the badge pops on any heatmap colour). Selection
+#: swaps it for _HIGHLIGHT_PEN like every other entity.
+_AP_MARKER_PEN = QPen(QColor(255, 255, 255), 2)
 _AP_MARKER_PEN.setCosmetic(True)
 _MEASURE_PEN = QPen(QColor(15, 118, 110), 1, Qt.PenStyle.DotLine)
 _MEASURE_PEN.setCosmetic(True)
 _HIGHLIGHT_PEN = QPen(QColor(234, 88, 12), 3)
 _HIGHLIGHT_PEN.setCosmetic(True)
-_HALO_FILL = QColor(241, 245, 249, 210)
+_HALO_FILL = QColor(255, 255, 255, 235)
 _AP_MARKER = QColor(37, 99, 235, 220)
 _SLATE_GREYOUT = QColor(71, 85, 105)
 
-#: AP dot radius in screen px (screen-constant at every zoom / calibration).
-_AP_MARKER_RADIUS_PX = 4.0
+#: AP badge radius in screen px (screen-constant at every zoom / calibration).
+_AP_MARKER_RADIUS_PX = 9.0
+#: AP aim arrow: total length from the AP centre, in screen px.
+_AP_BORE_LEN_PX = 26.0
+#: AP badge colours: enabled (blue) / disabled (slate), light -> dark.
+_AP_FILL = (QColor(96, 165, 250), QColor(29, 78, 216))
+_AP_FILL_OFF = (QColor(203, 213, 225), QColor(100, 116, 139))
+_AP_BORE_COLOR = QColor(30, 64, 175)
+_AP_LABEL_COLOR = QColor(15, 23, 42)
 #: Screen-constant gap (px) between the AP dot edge and its name label.
 _AP_LABEL_GAP_PX = 6.0
 
@@ -298,6 +322,80 @@ _STEP_COLORS = [
     (173, 216, 230),  # step 7: -20 and above, light blue (strongest)
 ]
 _STEP_COLORS_ARR = np.array(_STEP_COLORS, dtype=np.float32)
+
+#: Display rendering of the signal heatmap (the per-cell colours/alpha in
+#: ``_heatmap_bytes`` are the contract; this only changes how they are drawn):
+#: the RSSI field is bilinearly upsampled so 10 dB band edges are smooth
+#: curves, drawn with Multiply blending at this opacity (rich colour over white
+#: paper while the plan's linework stays visible), with a darker contour line
+#: on each band boundary.
+_HEATMAP_DISPLAY_ALPHA = 215
+_HEATMAP_MAX_DISPLAY_PX = 2_500_000
+_HEATMAP_MAX_UPSAMPLE = 8
+_HEATMAP_CONTOUR_DARKEN = 0.55
+
+
+def _bilinear_upsample(field: np.ndarray, f: int) -> np.ndarray:
+    """Upsample a (gy, gx) cell-centre field by integer ``f`` (bilinear,
+    edge-clamped, float32). Output pixel centres map back to cell coords."""
+    gy, gx = field.shape
+
+    def axis(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        pos = np.clip((np.arange(n * f, dtype=np.float32) + 0.5) / f - 0.5, 0.0, n - 1)
+        i0 = pos.astype(np.int32)  # floor (pos >= 0)
+        i1 = np.minimum(i0 + 1, n - 1)
+        return i0, i1, (pos - i0).astype(np.float32)
+
+    y0, y1, ty = axis(gy)
+    x0, x1, tx = axis(gx)
+    a = field[:, x0]
+    rows = a + (field[:, x1] - a) * tx                               # (gy, W)
+    top = rows[y0, :]
+    return top + (rows[y1, :] - top) * ty[:, None]
+
+
+def _packed_lut(scale: float, alpha: int) -> np.ndarray:
+    """ARGB32 (little-endian BGRA bytes) colour per heatmap step."""
+    rgb = np.clip(np.round(_STEP_COLORS_ARR * scale), 0, 255).astype(np.uint32)
+    return ((np.uint32(alpha) << 24) | (rgb[:, 0] << 16) | (rgb[:, 1] << 8)
+            | rgb[:, 2]).astype(np.uint32)
+
+
+_HEATMAP_LUT = _packed_lut(1.0, _HEATMAP_DISPLAY_ALPHA)
+_HEATMAP_LUT_EDGE = _packed_lut(_HEATMAP_CONTOUR_DARKEN, _HEATMAP_DISPLAY_ALPHA)
+
+
+def _heatmap_display_image(per_cell: np.ndarray, mask_min: float,
+                           mask_max: float) -> tuple[np.ndarray, int]:
+    """BGRA (h, w, 4) uint8 display image for the signal heatmap, plus the
+    upsample factor. Same 10 dB steps and mask as the per-cell colours."""
+    gy, gx = per_cell.shape
+    f = int(max(1, min(_HEATMAP_MAX_UPSAMPLE,
+                       math.sqrt(_HEATMAP_MAX_DISPLAY_PX / max(1, gy * gx)))))
+    field = per_cell.astype(np.float32, copy=False)
+    if f > 1:
+        field = _bilinear_upsample(field, f)
+    step = np.floor((field + 90.0) * 0.1).astype(np.int8)
+    np.clip(step, 0, len(_STEP_COLORS) - 1, out=step)
+    # Contour line where the 10 dB step changes to the right or below.
+    edge = np.zeros(step.shape, dtype=bool)
+    np.not_equal(step[:, :-1], step[:, 1:], out=edge[:, :-1])
+    edge[:-1, :] |= step[:-1, :] != step[1:, :]
+    packed = np.where(edge, _HEATMAP_LUT_EDGE[step], _HEATMAP_LUT[step])
+    packed[(field < mask_min) | (field > mask_max)] = 0  # masked: transparent
+    return packed.view(np.uint8).reshape(step.shape[0], step.shape[1], 4), f
+
+
+class _MultiplyPixmapItem(QGraphicsPixmapItem):
+    """Pixmap drawn with Multiply blending: full-strength colour over white
+    paper, while dark floor-plan linework and labels still show through."""
+
+    def paint(self, painter, option, widget=None) -> None:  # noqa: D102
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+        super().paint(painter, option, widget)
+        painter.restore()
+
 
 #: v1.5 CCI colormap: low contention -> light blue, high -> deep violet.
 _CCI_LOW = np.array([147.0, 197.0, 253.0])
@@ -410,21 +508,22 @@ def _ap_name_from_template(defaults: dict, n: int) -> str:
 
 
 #: RF-dirtying fields per entity kind (goal §4: property edits that change
-#: prediction must mark the dispatcher tensor-dirty). Zone height is an
-#: attribute + mounting-lock input only — the 2-D propagation math never reads
-#: ``ceiling_height_ft`` — so zone edits NEVER dirty the RF tensor. AP
-#: ``name``/``pattern_plane``/``mounting_height_ft`` are likewise non-RF in
-#: the 2-D model (elevation pattern data is metadata until 3-D lands).
+#: prediction must mark the dispatcher tensor-dirty). Slant-range FSPL reads
+#: the AP mounting height, which is zone-locked to ``ceiling_height_ft`` for
+#: APs inside a zone — so AP ``mounting_height_ft`` and zone height/shape
+#: edits ARE RF-dirty. Zone ``name`` stays non-RF; AP ``name``/
+#: ``pattern_plane`` are non-RF (elevation patterns are metadata only).
 _RF_DIRTY_FIELDS: dict[str, frozenset[str]] = {
-    "wall": frozenset({"material_id"}),
+    "wall": frozenset({"material_id", "points_ft"}),
     "obstacle": frozenset({"material_id", "x_ft", "y_ft", "width_ft",
                           "height_ft", "rotation_deg"}),
-    "zone": frozenset(),
+    "zone": frozenset({"ceiling_height_ft", "polygon_ft"}),
     # Per-band radio config (antenna_id / channel / width_mhz / band-enabled)
     # lives in APRecord.bands[band] and is edited per-band in the props dialog;
     # those edits mark tensor-dirty directly in _APPropsDialog._apply.
     # AP-level fields that still go through EntityPropertyCommand:
-    "ap": frozenset({"enabled", "tx_power_dbm", "rotation_deg", "x_ft", "y_ft"}),
+    "ap": frozenset({"enabled", "tx_power_dbm", "rotation_deg", "x_ft", "y_ft",
+                     "mounting_height_ft"}),
 }
 
 
@@ -991,6 +1090,47 @@ class CanvasView(QGraphicsView):
         rows.sort(key=lambda r: r[2], reverse=True)
         return rows[:5]
 
+    def _snapshot_radio_rows(self, point) -> list[dict]:
+        """Per-radio detail for the Coverage Snapshot: one dict per enabled,
+        visible (AP, band) radio of the top-5 APs from :meth:`_snapshot_rows`,
+        in that AP order, radios strongest first. Each dict has ``ap``,
+        ``band``, ``channel``, ``width_mhz``, ``rssi_dbm``, ``streams`` and
+        ``phy`` (:class:`rfbengine.phy_rates.PhyRate` or None = no link)."""
+        top = self._snapshot_rows(point)
+        if not top or self._floor is None:
+            return []
+        floor = self._floor
+        enabled = [ap for ap in floor.aps if ap.enabled]
+        radios = [(ap, band) for ap in enabled for band in VALID_BANDS
+                  if ap.bands[band].enabled]
+        gy, gx = grid_dims(floor)
+        tensor = self._heatmap_tensor
+        if tensor is None or tensor.shape != (gy, gx, len(radios)):
+            try:
+                tensor = compute_signal(floor)
+            except ValueError:
+                return []
+        j = min(max(int(round(float(point.x()) - 0.5)), 0), gx - 1)
+        i = min(max(int(round(float(point.y()) - 0.5)), 0), gy - 1)
+        by_ap: dict[str, list[dict]] = {}
+        for k, (ap, band) in enumerate(radios):
+            if not self.band_visible(band):
+                continue
+            bc = ap.bands[band]
+            rssi = float(tensor[i, j, k])
+            by_ap.setdefault(ap.id, []).append({
+                "ap": ap, "band": band, "channel": bc.channel,
+                "width_mhz": int(bc.width_mhz), "rssi_dbm": rssi,
+                "streams": int(ap.spatial_streams),
+                "phy": he_phy_rate(rssi, int(bc.width_mhz), int(ap.spatial_streams),
+                                   int(ap.guard_interval_us)),
+            })
+        out: list[dict] = []
+        for _dist, ap, _rssi in top:
+            out.extend(sorted(by_ap.get(ap.id, []), key=lambda r: r["rssi_dbm"],
+                              reverse=True))
+        return out
+
     def _show_coverage_snapshot(self, point) -> None:
         """Right-click snapshot: predicted RSSI from the enabled APs at the
         clicked floor location. Shows the top dBm signal strength and the top
@@ -1011,31 +1151,118 @@ class CanvasView(QGraphicsView):
             return
         px, py = float(point.x()), float(point.y())
         top_rssi = top[0][2]
+        rows = self._snapshot_radio_rows(point)
         dlg = QDialog(self)
         dlg.setWindowTitle("Coverage Snapshot")
+        dlg.setObjectName("snapshot_dialog")
         dlg.setModal(True)
+        dlg.setStyleSheet(PANEL_QSS + _DIALOG_QSS)
         layout = QVBoxLayout(dlg)
-        layout.addWidget(QLabel(f"Location: ({px:.1f}, {py:.1f}) ft"))
-        layout.addWidget(QLabel(f"Top signal strength: {top_rssi:.1f} dBm"))
-        layout.addWidget(QLabel("Top 5 APs by signal strength (highest → lowest):"))
-        table = QTableWidget(len(top), 3, dlg)
-        table.setHorizontalHeaderLabels(["AP", "Signal Strength", "Channel(s)"])
-        table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch)
-        for r, (dist, ap, rssi) in enumerate(top):
-            table.setItem(r, 0, QTableWidgetItem(ap.name or ap.id))
-            item = QTableWidgetItem(f"{rssi:.1f} dBm")
-            item.setForeground(self._rssi_color(rssi))
-            table.setItem(r, 1, item)
-            chans = ", ".join(
-                f"{b}:{ap.bands[b].channel}"
-                for b in VALID_BANDS if ap.bands[b].enabled
-            ) or "—"
-            table.setItem(r, 2, QTableWidgetItem(chans))
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addLayout(_dialog_header(
+            dlg, "Coverage snapshot", f"At ({px:.1f}, {py:.1f}) ft · top 5 APs by "
+            "signal strength, one row per radio", "survey_stamp"))
+
+        linked = [r for r in rows if r["phy"] is not None]
+        best = max(linked, key=lambda r: r["phy"].rate_mbps, default=None)
+        tiles = QHBoxLayout()
+        tiles.setSpacing(8)
+        sig_tile = UiTile("Top signal strength", dlg)
+        sig_tile.value.setObjectName("snapshot_top_signal")
+        sig_tile.set(f"{top_rssi:.1f} dBm")
+        sig_tile.value.setStyleSheet(f"color: {self._rssi_color(top_rssi).darker(150).name()};")
+        rate_tile = UiTile("Best PHY rate", dlg)
+        if best is not None:
+            rate_tile.set(f"{best['phy'].rate_mbps:,.1f} Mb/s", "good")
+        else:
+            rate_tile.set("No link", "bad")
+        tiles.addWidget(sig_tile, 1)
+        tiles.addWidget(rate_tile, 1)
+        layout.addLayout(tiles)
+
+        if best is not None:
+            ph = best["phy"]
+            head = QLabel(
+                f"Best PHY rate {ph.rate_mbps:,.1f} Mb/s via "
+                f"<b>{best['ap'].name or best['ap'].id}</b>, {BAND_LABELS[best['band']]} "
+                f"ch {best['channel']}, {ph.width_mhz} MHz, "
+                f"{ph.spatial_streams} stream{'s' if ph.spatial_streams != 1 else ''}, "
+                f"MCS {ph.mcs} ({ph.modulation})", dlg)
+        else:
+            head = QLabel("No usable link here: every radio is below MCS 0.", dlg)
+            head.setStyleSheet("color: #b91c1c;")
+        head.setObjectName("snapshot_best_phy")
+        head.setWordWrap(True)
+        layout.addWidget(head)
+
+        headers = ["AP", "Band · Ch", "Signal Strength", "Width", "Streams",
+                   "MCS", "PHY Rate"]
+        table = QTableWidget(len(rows), len(headers), dlg)
+        table.setHorizontalHeaderLabels(headers)
+        ui_style_table(table)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # read-only: no focus box
+        table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        right = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        prev_ap = None
+        for r, row in enumerate(rows):
+            ap, ph = row["ap"], row["phy"]
+            name = QTableWidgetItem(ap.name or ap.id if ap.id != prev_ap else "")
+            prev_ap = ap.id
+            table.setItem(r, 0, name)
+            table.setItem(r, 1, QTableWidgetItem(
+                f"{BAND_LABELS[row['band']]} · {row['channel']}"))
+            sig_item = QTableWidgetItem(f"{row['rssi_dbm']:.1f} dBm")
+            # Heatmap hue, darkened so the palest greens stay readable as text.
+            sig_item.setForeground(self._rssi_color(row["rssi_dbm"]).darker(150))
+            sig_item.setTextAlignment(right)
+            table.setItem(r, 2, sig_item)
+            for c, text in ((3, f"{row['width_mhz']} MHz"), (4, str(row["streams"]))):
+                it = QTableWidgetItem(text)
+                it.setTextAlignment(right)
+                table.setItem(r, c, it)
+            if ph is None:
+                mcs = QTableWidgetItem("—")
+                rate = QTableWidgetItem("no link")
+                rate.setForeground(QColor(185, 28, 28))
+                need = he_min_sensitivity_dbm(0, row["width_mhz"])
+                tip = f"Below MCS 0 ({need:.0f} dBm needed at {row['width_mhz']} MHz)"
+                mcs.setToolTip(tip)
+                rate.setToolTip(tip)
+            else:
+                mcs = QTableWidgetItem(f"{ph.mcs}  {ph.modulation}")
+                rate = QTableWidgetItem(f"{ph.rate_mbps:,.1f} Mb/s")
+                rate.setToolTip(f"MCS {ph.mcs} needs ≥ {ph.min_rssi_dbm:.0f} dBm at "
+                                f"{ph.width_mhz} MHz; GI {ph.gi_ns / 1000:g} µs")
+                f = rate.font()
+                f.setBold(True)
+                rate.setFont(f)
+            rate.setTextAlignment(right)
+            table.setItem(r, 5, mcs)
+            table.setItem(r, 6, rate)
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+        width = (sum(table.columnWidth(c) for c in range(table.columnCount()))
+                 + 2 * table.frameWidth() + 24)
+        table.setMinimumWidth(min(width, 900))
+        rows_h = sum(table.rowHeight(r) for r in range(min(len(rows), 12)))
+        table.setMinimumHeight(table.horizontalHeader().sizeHint().height()
+                               + rows_h + 2 * table.frameWidth() + 4)
         layout.addWidget(table)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, dlg)
-        btns.accepted.connect(dlg.accept)
-        layout.addWidget(btns)
+        layout.addWidget(ui_hint(
+            "PHY rate = 802.11ax (Wi-Fi 6) data rate for the highest MCS this "
+            "signal meets, using IEEE minimum receiver sensitivity (+3 dB per "
+            "width doubling). Signal only — noise and interference are not "
+            "modelled — and it assumes the client supports the AP's streams "
+            "and width. Real clients often do a little better.", dlg))
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        close = ui_button("Close", "primary", dlg)
+        close.setDefault(True)
+        close.clicked.connect(dlg.accept)
+        footer.addWidget(close)
+        layout.addLayout(footer)
         dlg.exec()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
@@ -1486,8 +1713,8 @@ class CanvasView(QGraphicsView):
             rotation_deg=0.0,
             pattern_plane="azimuth",
             bands=bands,
-            tx_power_dbm=float(d.get("tx_power_dbm", 14.0)),
-            spatial_streams=2,
+            tx_power_dbm=float(d.get("tx_power_dbm", 13.0)),
+            spatial_streams=int(d.get("spatial_streams", 2)),
             guard_interval_us=800,
             est_phy_mbps=0.0,
             channel_source="manual",
@@ -1577,8 +1804,12 @@ class CanvasView(QGraphicsView):
         if math.hypot(scene_pt.x() - cx, scene_pt.y() - cy) <= r:
             return False
         rad = math.radians(ap.rotation_deg)
-        # Bore line: 8 ft long from the centre, pointing at rotation_deg.
-        ex, ey = cx + 8.0 * math.cos(rad), cy + 8.0 * math.sin(rad)
+        # Aim arrow: drawn _AP_BORE_LEN_PX on screen, so hit-test that length
+        # converted to scene feet (it used to test a fixed 8 ft, which did not
+        # match the drawn arrow at most zoom levels).
+        scale = self._view_scale()
+        bore_ft = _AP_BORE_LEN_PX / scale if scale > 0 else 8.0
+        ex, ey = cx + bore_ft * math.cos(rad), cy + bore_ft * math.sin(rad)
         dx, dy = ex - cx, ey - cy
         seg_len_sq = dx * dx + dy * dy
         if seg_len_sq == 0:
@@ -1753,7 +1984,7 @@ class CanvasView(QGraphicsView):
         """
         line = self._scene.addLine(a.x(), a.y(), b.x(), b.y(), QPen(_MEASURE_PEN))
         line.setZValue(50)
-        halo = QGraphicsRectItem()
+        halo = QGraphicsPathItem()  # rounded pill (see _size_halo)
         halo.setBrush(QBrush(_HALO_FILL))
         halo.setPen(QPen(Qt.PenStyle.NoPen))
         halo.setZValue(50)
@@ -2075,29 +2306,63 @@ class CanvasView(QGraphicsView):
         label.setPos(-br.width() / (2.0 * scale), -(r_ft + gap_ft + text_h_ft))
 
     def _make_ap_items(self, ap: APRecord) -> list[QGraphicsItem]:
+        """AP marker: ``[group, badge, bore, halo, label]``.
+
+        * badge — QGraphicsEllipseItem sized in scene feet so it stays
+          ``_AP_MARKER_RADIUS_PX`` on screen (the selection/rescale code and
+          tests address it); gradient fill, white rim, and two screen-space
+          children: a drop shadow behind it and a white Wi-Fi glyph on top.
+        * bore — aim arrow (line + arrowhead child), screen-space, rotated to
+          ``rotation_deg``; it doubles as the rotate handle.
+        * halo / label — the AP name on a rounded white pill above the badge.
+        """
         group = QGraphicsItemGroup()
         r = self._ap_marker_radius_ft()
+        ignore = QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations
         marker = QGraphicsEllipseItem(-r, -r, 2.0 * r, 2.0 * r)
-        marker.setBrush(QBrush(_AP_MARKER))
-        marker_pen = QPen(QColor(30, 58, 138))  # dark blue ring around the dot
-        marker_pen.setWidthF(2.0)
-        marker_pen.setCosmetic(True)  # stays crisp at every zoom
-        marker.setPen(marker_pen)
-        # Bore (aim) line: indicates the direction the AP's antenna points and
-        # doubles as the rotation handle — drag it to rotate the AP.
-        bore = QGraphicsLineItem(0, 0, 8.0, 0)
-        bore_pen = QPen(QColor(30, 58, 138), 2)
+        marker.setPen(_AP_MARKER_PEN)
+        rpx = _AP_MARKER_RADIUS_PX
+        shadow = QGraphicsEllipseItem(-rpx - 0.5, -rpx + 1.0, 2 * rpx + 1, 2 * rpx + 1, marker)
+        shadow.setFlag(ignore, True)
+        shadow.setFlag(QGraphicsItem.GraphicsItemFlag.ItemStacksBehindParent, True)
+        shadow.setBrush(QBrush(QColor(15, 23, 42, 80)))
+        shadow.setPen(QPen(Qt.PenStyle.NoPen))
+        glyph = QGraphicsPathItem(self._ap_glyph_path(), marker)
+        glyph.setFlag(ignore, True)
+        glyph_pen = QPen(QColor(255, 255, 255), 1.7)
+        glyph_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        glyph_pen.setCosmetic(True)
+        glyph.setPen(glyph_pen)
+        glyph.setBrush(QBrush(QColor(255, 255, 255)))
+        self._style_ap_badge(marker, ap)
+
+        # Aim arrow: starts just outside the badge so it never covers it.
+        bore = QGraphicsLineItem(rpx + 2.0, 0, _AP_BORE_LEN_PX - 5.0, 0)
+        bore_pen = QPen(_AP_BORE_COLOR, 2.2)
+        bore_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         bore_pen.setCosmetic(True)  # pen() returns a copy, so set on the pen before assigning
         bore.setPen(bore_pen)
+        head = QGraphicsPolygonItem(QPolygonF([
+            QPointF(_AP_BORE_LEN_PX, 0), QPointF(_AP_BORE_LEN_PX - 7.0, -4.0),
+            QPointF(_AP_BORE_LEN_PX - 7.0, 4.0)]), bore)
+        head.setBrush(QBrush(_AP_BORE_COLOR))
+        head.setPen(QPen(Qt.PenStyle.NoPen))
         bore.setRotation(ap.rotation_deg)
-        bore.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-        halo = QGraphicsRectItem()
+        bore.setFlag(ignore, True)
+        self._style_ap_bore(bore, ap)
+
+        halo = QGraphicsPathItem()
         halo.setBrush(QBrush(_HALO_FILL))
-        halo.setPen(QPen(Qt.PenStyle.NoPen))
-        halo.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        halo_pen = QPen(QColor(203, 213, 225), 1)
+        halo_pen.setCosmetic(True)
+        halo.setPen(halo_pen)
+        halo.setFlag(ignore, True)
         label = QGraphicsSimpleTextItem(ap.name or ap.id)
-        label.setFont(QFont("Sans", 10))
-        label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        font = QFont("Sans", 9)
+        font.setBold(True)
+        label.setFont(font)
+        label.setBrush(QBrush(_AP_LABEL_COLOR))
+        label.setFlag(ignore, True)
         self._position_ap_label(label, r)
         group.addToGroup(marker)
         group.addToGroup(bore)
@@ -2110,9 +2375,45 @@ class CanvasView(QGraphicsView):
         return [group, marker, bore, halo, label]
 
     @staticmethod
-    def _size_halo(halo: QGraphicsRectItem, label: QGraphicsSimpleTextItem) -> None:
-        br = label.boundingRect()
-        halo.setRect(br.adjusted(-3, -2, 3, 2))
+    def _ap_glyph_path() -> QPainterPath:
+        """White Wi-Fi glyph in screen px, centred in the badge."""
+        path = QPainterPath()
+        cx, cy = 0.0, 3.2
+        for radius in (3.4, 6.2):
+            rect = QRectF(cx - radius, cy - radius, 2 * radius, 2 * radius)
+            path.arcMoveTo(rect, 45)
+            path.arcTo(rect, 45, 90)
+        path.addEllipse(QPointF(cx, cy), 1.25, 1.25)
+        return path
+
+    @staticmethod
+    def _style_ap_bore(bore: QGraphicsLineItem, ap: APRecord) -> None:
+        """Aim arrow colour follows the badge: blue, or slate when disabled."""
+        color = _AP_BORE_COLOR if ap.enabled else _AP_FILL_OFF[1]
+        pen = bore.pen()
+        pen.setColor(color)
+        bore.setPen(pen)
+        for child in bore.childItems():
+            if isinstance(child, QGraphicsPolygonItem):
+                child.setBrush(QBrush(color))
+
+    @staticmethod
+    def _style_ap_badge(marker: QGraphicsEllipseItem, ap: APRecord) -> None:
+        """Blue gradient badge; slate when the AP is disabled."""
+        light, dark = _AP_FILL if ap.enabled else _AP_FILL_OFF
+        grad = QRadialGradient(QPointF(0.35, 0.3), 0.85)
+        grad.setCoordinateMode(QRadialGradient.CoordinateMode.ObjectBoundingMode)
+        grad.setColorAt(0.0, light)
+        grad.setColorAt(1.0, dark)
+        marker.setBrush(QBrush(grad))
+
+    @staticmethod
+    def _size_halo(halo, label: QGraphicsSimpleTextItem) -> None:
+        """Rounded pill behind the AP name (screen px)."""
+        rect = label.boundingRect().adjusted(-6, -2, 6, 2)
+        path = QPainterPath()
+        path.addRoundedRect(rect, rect.height() / 2.0, rect.height() / 2.0)
+        halo.setPath(path)
         halo.setPos(label.pos())
 
     def _refresh_ap_items(self, ap: APRecord) -> None:
@@ -2122,6 +2423,8 @@ class CanvasView(QGraphicsView):
         group = items[0]
         group.setPos(ap.x_ft, ap.y_ft)
         items[1].setRotation(0)  # marker ellipse: rotation-invariant
+        self._style_ap_badge(items[1], ap)  # enabled -> blue, disabled -> slate
+        self._style_ap_bore(items[2], ap)
         items[2].setRotation(ap.rotation_deg)  # bore line
         # v1.5: keep the name label in sync after property edits (goal §4).
         label = items[4]
@@ -2376,16 +2679,22 @@ class CanvasView(QGraphicsView):
         arr[..., 1] = ramp[..., 1]  # G
         arr[..., 2] = ramp[..., 0]  # R
         arr[..., 3] = np.where(hidden, 0, _HEATMAP_ALPHA)
-        self._heatmap_bytes = arr.tobytes()
-        image = QImage(arr.tobytes(), gx, gy, QImage.Format.Format_ARGB32)
-        pixmap = QPixmap.fromImage(image)
-        item = self._scene.addPixmap(pixmap)
+        self._heatmap_bytes = arr.tobytes()  # per-cell colours: the contract
+        # Display image: smooth bands + contour lines, multiply-blended.
+        disp, f = _heatmap_display_image(per_cell, self.mask_min_dbm, self.mask_max_dbm)
+        dh, dw = disp.shape[:2]
+        self._heatmap_display = disp  # keep the buffer alive for the QImage
+        image = QImage(disp.data, dw, dh, 4 * dw, QImage.Format.Format_ARGB32)
+        pixmap = QPixmap.fromImage(image.copy())
+        item = _MultiplyPixmapItem(pixmap)
+        item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self._scene.addItem(item)
         extent = self._scene.sceneRect()
         item.setPos(extent.topLeft())
         # QGraphicsItem.setScale is uniform-only; use a QTransform for the
-        # (possibly anisotropic) cell->extent mapping.
+        # (possibly anisotropic) image->extent mapping.
         item.setTransform(
-            QTransform.fromScale(extent.width() / gx, extent.height() / gy)
+            QTransform.fromScale(extent.width() / dw, extent.height() / dh)
         )
         item.setZValue(0.5)  # above floor_image (Z=0), below zones (Z=1)
         self._register_layer_item("heatmap", item)
@@ -2521,22 +2830,123 @@ class CanvasView(QGraphicsView):
 # lifetime via _property_dialogs. Field order matches the goal §4 table.
 
 
-class _PropsDialogBase(QDialog):
-    """Common chrome: non-modal, Ok/Cancel buttons, form layout."""
+#: Extra stylesheet for property dialogs (on top of ui_style.PANEL_QSS).
+_DIALOG_QSS = """
+QDialog#props_dialog, QDialog#snapshot_dialog { background: #f8fafc; }
+QWidget#props_body { background: transparent; }
+QDialog#props_dialog QScrollArea { background: transparent; border: none; }
+QLabel { color: #334155; }
+QLabel[role="dialogTitle"] { color: #0f172a; font-size: 13pt; font-weight: 700; }
+QLabel#dialog_icon_tile { background: #ccfbf1; border-radius: 10px; }
+QListWidget#prop_material_list {
+    background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px;
+}
+QListWidget#prop_material_list::item {
+    padding: 5px 8px; border-bottom: 1px solid #f1f5f9; color: #0f172a;
+}
+QListWidget#prop_material_list::item:selected {
+    background: #ccfbf1; color: #0f172a; border-left: 3px solid #0f766e;
+}
+QListWidget#prop_material_list::item:hover { background: #f0fdfa; }
+"""
 
-    def __init__(self, canvas: "CanvasView", title: str, parent=None) -> None:
+
+def _dialog_header(parent: QWidget, title: str, subtitle: str, icon: str) -> QHBoxLayout:
+    """Icon tile + title + one-line summary, shared by the canvas dialogs."""
+    row = QHBoxLayout()
+    row.setSpacing(10)
+    tile = QLabel(parent)
+    tile.setObjectName("dialog_icon_tile")
+    tile.setFixedSize(40, 40)
+    tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    if icon:
+        tile.setPixmap(toolbar_icon(icon).pixmap(
+            QSize(24, 24), QIcon.Mode.Normal, QIcon.State.On))
+    row.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+    text = QVBoxLayout()
+    text.setSpacing(1)
+    head = QLabel(title, parent)
+    head.setProperty("role", "dialogTitle")
+    text.addWidget(head)
+    if subtitle:
+        text.addWidget(ui_hint(subtitle, parent))
+    row.addLayout(text, 1)
+    return row
+
+
+class _PropsDialogBase(QDialog):
+    """Common chrome: non-modal; header, scrollable card sections, footer
+    with Cancel / Save. Subclasses add fields with :meth:`_section` and call
+    :meth:`_finish` at the end of ``__init__``."""
+
+    def __init__(self, canvas: "CanvasView", title: str, parent=None, *,
+                 subtitle: str = "", icon: str = "") -> None:
         super().__init__(parent or canvas.window())
         self._canvas = canvas
         self.setModal(False)
         self.setWindowTitle(title)
-        self._form = QFormLayout(self)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._apply_and_accept)
-        buttons.rejected.connect(self.reject)
-        self._form.addRow(buttons)
         self.setObjectName("props_dialog")
+        self.setStyleSheet(PANEL_QSS + _DIALOG_QSS)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(10)
+        outer.addLayout(_dialog_header(self, title, subtitle, icon))
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._body_widget = QWidget()
+        self._body_widget.setObjectName("props_body")
+        self._body = QVBoxLayout(self._body_widget)
+        self._body.setContentsMargins(0, 0, 0, 0)
+        self._body.setSpacing(8)
+        self._scroll.setWidget(self._body_widget)
+        self._scroll.viewport().setAutoFillBackground(False)  # no grey band
+        outer.addWidget(self._scroll, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        self.cancel_button = ui_button("Cancel", "secondary", self)
+        self.ok_button = ui_button("Save", "primary", self)
+        self.ok_button.setDefault(True)
+        self.cancel_button.clicked.connect(self.reject)
+        self.ok_button.clicked.connect(self._apply_and_accept)
+        footer.addWidget(self.cancel_button)
+        footer.addWidget(self.ok_button)
+        outer.addLayout(footer)
+        self._default_form: Optional[QFormLayout] = None
+
+    @property
+    def _form(self) -> QFormLayout:
+        """A default "Details" section (kept for subclasses that just add rows)."""
+        if self._default_form is None:
+            self._default_form = self._section("Details")
+        return self._default_form
+
+    def _section(self, title: str, hint_text: str = "") -> QFormLayout:
+        """Add a titled card to the body and return its form layout."""
+        c = ui_card(self._body_widget)
+        v = QVBoxLayout(c)
+        v.setContentsMargins(12, 10, 12, 12)
+        v.setSpacing(6)
+        v.addWidget(ui_title(title, c))
+        if hint_text:
+            v.addWidget(ui_hint(hint_text, c))
+        form = QFormLayout()
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        v.addLayout(form)
+        self._body.addWidget(c)
+        return form
+
+    def _finish(self, min_width: int = 440, max_height: int = 760) -> None:
+        """Size the dialog to its content (scrolls beyond ``max_height``)."""
+        self._body.addStretch(1)
+        hint = self._body_widget.sizeHint()
+        self.resize(max(min_width, hint.width() + 48),
+                    min(max_height, hint.height() + 150))
 
     def _apply_and_accept(self) -> None:
         self._apply()
@@ -2546,53 +2956,89 @@ class _PropsDialogBase(QDialog):
         pass
 
 
+def _unit_spin(suffix: str, lo: float, hi: float, decimals: int, value: float,
+               step: float = 1.0) -> QDoubleSpinBox:
+    spin = QDoubleSpinBox()
+    spin.setRange(lo, hi)
+    spin.setDecimals(decimals)
+    spin.setSingleStep(step)
+    spin.setSuffix(suffix)
+    spin.setValue(float(value))
+    return spin
+
+
+def _inline(*widgets, stretch_last: bool = False) -> QWidget:
+    """Lay several widgets out on one form row."""
+    box = QWidget()
+    row = QHBoxLayout(box)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    for w in widgets:
+        if isinstance(w, str):
+            lab = QLabel(w)
+            lab.setProperty("role", "hint")
+            row.addWidget(lab)
+        else:
+            row.addWidget(w)
+    if not stretch_last:
+        row.addStretch(1)
+    return box
+
+
 class _MaterialPicker(QWidget):
     """Scrollable, searchable material selector for property dialogs.
 
-    Replaces the QComboBox material pick. A combo-box popup grows with the
-    catalog (32 entries today) and can run off the bottom of the screen;
-    this widget keeps every choice inside a bounded, scrollable area so no
-    choice is ever hidden, and a filter line edit narrows the list when the
-    catalog is large.
+    A combo-box popup grows with the catalog (32 entries) and can run off the
+    screen; this keeps every choice in a bounded, scrollable list. Each entry
+    shows the material name with its per-band loss underneath, the filter
+    matches name, id or loss text, and a plain-English line below the list
+    explains the selected material's effect.
     """
 
     def __init__(self, parent=None, include_none: bool = False,
-                 current_id: str | None = None) -> None:
+                 current_id: str | None = None, min_height: int = 240) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(6)
 
         self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("Filter materials…")
+        self.filter_edit.setPlaceholderText("Search materials (e.g. glass, concrete)…")
         self.filter_edit.setClearButtonEnabled(True)
         layout.addWidget(self.filter_edit)
 
         self.list = QListWidget()
         self.list.setObjectName("prop_material_list")
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.setUniformItemSizes(True)
-        # Show several choices at once but stay bounded; the scroll bar
-        # appears when the catalog is taller than this.
-        self.list.setMinimumHeight(260)
+        self.list.setUniformItemSizes(False)
+        self.list.setMinimumHeight(min_height)
         layout.addWidget(self.list, stretch=1)
 
+        self.detail = ui_hint("", self)
+        self.detail.setObjectName("prop_material_detail")
+        layout.addWidget(self.detail)
+
         self._include_none = include_none
+        self._losses: dict[str | None, dict] = {}
         self._populate()
         self.filter_edit.textChanged.connect(self._filter)
-        if current_id is not None:
+        self.list.currentItemChanged.connect(lambda *_: self._describe())
+        if current_id is not None or include_none:
             self._select_id(current_id)
+        self._describe()
 
     # ---------------------------------------------------------------- data
 
     def _entries_full(self) -> list[tuple[str | None, str]]:
         entries: list[tuple[str | None, str]] = []
         if self._include_none:
-            entries.append((None, "(no material — lossless)"))
+            entries.append((None, "No material (lossless)\nSignal passes through unchanged"))
         for mid, name, losses in _material_choices():
-            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
-                              for b in ("2.4", "5", "6"))
-            entries.append((mid, f"{name} ({mid}) — {bands}"))
+            self._losses[mid] = losses
+            bands = " · ".join(f"{b} GHz {losses.get(b, '?'):g} dB"
+                               if isinstance(losses.get(b), (int, float))
+                               else f"{b} GHz ?" for b in ("2.4", "5", "6"))
+            entries.append((mid, f"{name}\n{bands}"))
         return entries
 
     def _populate(self) -> None:
@@ -2600,6 +3046,7 @@ class _MaterialPicker(QWidget):
         for eid, text in self._entries_full():
             item = QListWidgetItem(text)
             item.setData(Qt.ItemDataRole.UserRole, eid)
+            item.setToolTip(f"id: {eid}" if eid else "No material")
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsSelectable)
             self.list.addItem(item)
 
@@ -2607,15 +3054,33 @@ class _MaterialPicker(QWidget):
         needle = text.lower()
         for i in range(self.list.count()):
             item = self.list.item(i)
-            item.setHidden(needle not in item.text().lower())
+            mid = item.data(Qt.ItemDataRole.UserRole) or ""
+            item.setHidden(needle not in item.text().lower()
+                           and needle not in str(mid).lower())
 
     def _select_id(self, material_id: str | None) -> None:
         for i in range(self.list.count()):
             item = self.list.item(i)
             if item.data(Qt.ItemDataRole.UserRole) == material_id:
                 self.list.setCurrentItem(item)
+                self.list.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
                 return
         self.list.setCurrentItem(None)
+
+    def _describe(self) -> None:
+        item = self.list.currentItem()
+        if item is None:
+            self.detail.setText("No material selected.")
+            return
+        mid = item.data(Qt.ItemDataRole.UserRole)
+        if mid is None:
+            self.detail.setText("No loss: signal passes through unchanged.")
+            return
+        losses = self._losses.get(mid, {})
+        vals = " / ".join(f"{losses.get(b, '?'):g}" if isinstance(losses.get(b), (int, float))
+                          else "?" for b in ("2.4", "5", "6"))
+        self.detail.setText(f"Signal loses {vals} dB at 2.4 / 5 / 6 GHz each "
+                            "time it passes through this.")
 
     def material_id(self) -> str | None:
         """Selected material id, or None for '(no material)' / nothing."""
@@ -2629,10 +3094,19 @@ class _WallPropsDialog(_PropsDialogBase):
     """Wall properties: material selection (goal §4.1)."""
 
     def __init__(self, canvas: "CanvasView", wall, parent=None) -> None:
-        super().__init__(canvas, f"Wall properties — {wall.id}", parent)
+        pts = list(wall.points_ft or [])
+        length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        n = max(0, len(pts) - 1)
+        super().__init__(
+            canvas, "Wall properties", parent, icon="wall",
+            subtitle=f"{wall.id} · {n} segment{'s' if n != 1 else ''} · "
+                     f"{length:.1f} ft long")
         self._wall = wall
+        form = self._section("Material", "How much signal this wall absorbs, per "
+                                         "band. Pick the closest match.")
         self.material_picker = _MaterialPicker(current_id=wall.material_id)
-        self._form.addRow("Material:", self.material_picker)
+        form.addRow(self.material_picker)
+        self._finish(min_width=460)
 
     def _apply(self) -> None:
         mid = self.material_picker.material_id()
@@ -2646,34 +3120,36 @@ class _ObstaclePropsDialog(_PropsDialogBase):
     """Obstacle properties: type, material, blocking, dimensions (goal §4.2)."""
 
     def __init__(self, canvas: "CanvasView", obstacle, parent=None) -> None:
-        super().__init__(canvas, f"Obstacle properties — {obstacle.id}", parent)
+        super().__init__(
+            canvas, "Obstacle properties", parent, icon="obstacle",
+            subtitle=f"{obstacle.id} · {obstacle.type} · "
+                     f"{obstacle.width_ft:.1f} × {obstacle.height_ft:.1f} ft")
         self._obstacle = obstacle
+        form = self._section("Obstacle")
         self.type_combo = QComboBox()
         self.type_combo.setObjectName("prop_type")
         for t in VALID_OBSTACLE_TYPES:
             self.type_combo.addItem(t)
         self.type_combo.setCurrentText(str(obstacle.type))
-        self._form.addRow("Type:", self.type_combo)
+        form.addRow("Type", self.type_combo)
 
-        self.material_picker = _MaterialPicker(
-            include_none=True, current_id=obstacle.material_id)
-        self._form.addRow("Material:", self.material_picker)
+        self.width_spin = _unit_spin(" ft", 0.1, 1e6, 2, obstacle.width_ft, 0.5)
+        self.height_spin = _unit_spin(" ft", 0.1, 1e6, 2, obstacle.height_ft, 0.5)
+        self.width_spin.setToolTip("Width")
+        self.height_spin.setToolTip("Depth (plan view)")
+        form.addRow("Size (W × D)", _inline(self.width_spin, "×", self.height_spin))
 
         self.blocks_check = QCheckBox("Blocks AP placement")
         self.blocks_check.setChecked(bool(obstacle.blocks_ap_placement))
-        self._form.addRow(self.blocks_check)
+        form.addRow(self.blocks_check)
+        form.addRow(ui_hint("When on, APs can't be placed or dragged onto it.", self))
 
-        self.width_spin = QDoubleSpinBox()
-        self.width_spin.setRange(0.1, 1e6)
-        self.width_spin.setDecimals(2)
-        self.width_spin.setValue(float(obstacle.width_ft))
-        self._form.addRow("Width (ft):", self.width_spin)
-
-        self.height_spin = QDoubleSpinBox()
-        self.height_spin.setRange(0.1, 1e6)
-        self.height_spin.setDecimals(2)
-        self.height_spin.setValue(float(obstacle.height_ft))
-        self._form.addRow("Height (ft):", self.height_spin)
+        mform = self._section("Material", "Choose “No material” for open shelving "
+                                          "or anything RF-transparent.")
+        self.material_picker = _MaterialPicker(
+            include_none=True, current_id=obstacle.material_id, min_height=200)
+        mform.addRow(self.material_picker)
+        self._finish(min_width=460)
 
     def _apply(self) -> None:
         changes: dict = {}
@@ -2700,26 +3176,35 @@ class _ObstaclePropsDialog(_PropsDialogBase):
 class _ZonePropsDialog(_PropsDialogBase):
     """Ceiling-zone properties: name, height, z-order (goal §4.3).
 
-    Zone edits NEVER dirty the RF tensor (see _RF_DIRTY_FIELDS["zone"]).
+    Height edits ARE RF-dirty: APs inside the zone are height-locked to it and
+    the slant-range FSPL reads that height (see _RF_DIRTY_FIELDS["zone"]).
     """
 
     def __init__(self, canvas: "CanvasView", zone, parent=None) -> None:
-        super().__init__(canvas, f"Zone properties — {zone.id}", parent)
+        n = len(zone.polygon_ft or [])
+        super().__init__(canvas, "Ceiling zone properties", parent, icon="zone",
+                         subtitle=f"{zone.id} · {n} corner{'s' if n != 1 else ''}")
         self._zone = zone
+        form = self._section("Ceiling zone", "APs inside this zone are mounted at "
+                                             "its ceiling height.")
         self.name_edit = QLineEdit(zone.name)
         self.name_edit.setObjectName("prop_name")
-        self._form.addRow("Name:", self.name_edit)
+        self.name_edit.setPlaceholderText("e.g. Atrium, Warehouse")
+        form.addRow("Name", self.name_edit)
 
-        self.height_spin = QDoubleSpinBox()
-        self.height_spin.setRange(0.1, 1e5)
-        self.height_spin.setDecimals(2)
-        self.height_spin.setValue(float(zone.ceiling_height_ft))
-        self._form.addRow("Ceiling height (ft):", self.height_spin)
+        self.height_spin = _unit_spin(" ft", 0.1, 1e5, 2, zone.ceiling_height_ft, 0.5)
+        form.addRow("Ceiling height", self.height_spin)
 
         self.zorder_spin = QSpinBox()
         self.zorder_spin.setRange(0, 1_000_000)
         self.zorder_spin.setValue(int(zone.z_order))
-        self._form.addRow("Z-order:", self.zorder_spin)
+        self.zorder_spin.setToolTip("Where zones overlap, the smaller zone wins; "
+                                    "if they are the same size, the higher "
+                                    "priority wins.")
+        form.addRow("Priority", self.zorder_spin)
+        form.addRow(ui_hint("Only matters where zones overlap: the smaller zone "
+                            "wins, then the higher priority.", self))
+        self._finish()
 
     def _apply(self) -> None:
         changes: dict = {}
@@ -2767,14 +3252,22 @@ class _BandRadioControls:
         self._antenna_entries = {e["id"]: e for e in _antenna_catalog()}
 
         layout = QFormLayout()
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(8)
+        layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
 
-        self.enabled_check = QCheckBox(f"{BAND_LABELS.get(band, band)} radio enabled")
+        self.enabled_check = QCheckBox(f"{BAND_LABELS.get(band, band)} radio on")
         self.enabled_check.setObjectName(f"prop_band_enabled_{band}")
         self.enabled_check.setChecked(bool(bc.enabled))
         layout.addRow(self.enabled_check)
 
         self.antenna_combo = QComboBox()
         self.antenna_combo.setObjectName(f"prop_antenna_{band}")
+        # Long catalog names must not stretch the whole dialog.
+        self.antenna_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.antenna_combo.setMinimumContentsLength(28)
         self.antenna_combo.addItem("Isotropic (0 dBi)", "")
         for aid, name, gain, ant_band in _antenna_choices():
             # Show isotropic + antennas matching this band (or band-agnostic).
@@ -2790,14 +3283,15 @@ class _BandRadioControls:
             idx = self.antenna_combo.count() - 1
         if idx >= 0:
             self.antenna_combo.setCurrentIndex(idx)
-        layout.addRow("Antenna:", self.antenna_combo)
+        layout.addRow("Antenna", self.antenna_combo)
 
         # Antenna pattern info: beamwidth / gain / sidelobe so the user can tell
         # whether the antenna is omnidirectional (rotation has no effect) or
         # directional (rotate the AP to aim the main lobe).
         self.pattern_label = QLabel()
         self.pattern_label.setObjectName(f"prop_pattern_info_{band}")
-        self.pattern_label.setStyleSheet("color: #666; font-size: 11px;")
+        self.pattern_label.setProperty("role", "hint")
+        self.pattern_label.setWordWrap(True)
         layout.addRow(self.pattern_label)
         self.antenna_combo.currentIndexChanged.connect(
             self._refresh_pattern_info)
@@ -2820,20 +3314,20 @@ class _BandRadioControls:
             idx = self.channel_combo.count() - 1
         if idx >= 0:
             self.channel_combo.setCurrentIndex(idx)
-        layout.addRow("Channel:", self.channel_combo)
+        layout.addRow("Channel", self.channel_combo)
 
         self.width_combo = QComboBox()
         self.width_combo.setObjectName(f"prop_width_{band}")
         widths = (catalog.widths_for_band(band) if catalog is not None
                   else list(VALID_WIDTHS_MHZ))
         for w in widths:
-            self.width_combo.addItem(f"{w}", int(w))
+            self.width_combo.addItem(f"{w} MHz", int(w))
         idx = self.width_combo.findData(int(bc.width_mhz))
         if idx < 0:
             self.width_combo.addItem(f"{bc.width_mhz} (invalid)", int(bc.width_mhz))
             idx = self.width_combo.count() - 1
         self.width_combo.setCurrentIndex(idx)
-        layout.addRow("Width (MHz):", self.width_combo)
+        layout.addRow("Channel width", self.width_combo)
 
         self.enabled_check.toggled.connect(self._sync_enabled)
         self._sync_enabled(self.enabled_check.isChecked())
@@ -2895,54 +3389,97 @@ class _APPropsDialog(_PropsDialogBase):
     """AP properties: per-band radio attributes (goal §4 multi-band model)."""
 
     def __init__(self, canvas: "CanvasView", ap, parent=None) -> None:
-        super().__init__(canvas, f"AP properties — {ap.id}", parent)
+        super().__init__(canvas, "AP properties", parent, icon="ap_place",
+                         subtitle=f"{ap.id} · at ({ap.x_ft:.1f}, {ap.y_ft:.1f}) ft")
         self._ap = ap
 
-        # ---- AP-level fields ----
+        # ---- General ----
+        gen = self._section("General")
         self.name_edit = QLineEdit(ap.name or ap.id)
         self.name_edit.setObjectName("prop_name")
-        self._form.addRow("Name:", self.name_edit)
+        gen.addRow("Name", self.name_edit)
+        self.enabled_check = QCheckBox("AP enabled (all of its radios transmit)")
+        self.enabled_check.setChecked(bool(ap.enabled))
+        gen.addRow(self.enabled_check)
 
-        self.tx_spin = QDoubleSpinBox()
-        self.tx_spin.setRange(-100.0, 60.0)
-        self.tx_spin.setDecimals(1)
-        self.tx_spin.setValue(float(ap.tx_power_dbm))
-        self._form.addRow("TX power (dBm):", self.tx_spin)
+        # ---- Power & MIMO ----
+        pw = self._section("Power & MIMO", "Shared by every radio on this AP.")
+        self.tx_spin = _unit_spin(" dBm", -100.0, 60.0, 1, ap.tx_power_dbm, 1.0)
+        self.tx_mw = ui_hint("", self)
+        self.tx_mw.setObjectName("prop_tx_mw")
+        self.tx_spin.valueChanged.connect(self._update_mw)
+        self._update_mw(self.tx_spin.value())
+        pw.addRow("TX power", _inline(self.tx_spin, self.tx_mw))
 
-        self.rotation_spin = QDoubleSpinBox()
-        self.rotation_spin.setRange(0.0, 359.0)
-        self.rotation_spin.setDecimals(1)
-        self.rotation_spin.setValue(float(ap.rotation_deg))
-        self._form.addRow("Rotation (deg):", self.rotation_spin)
+        self.nss_spin = QSpinBox()
+        self.nss_spin.setObjectName("prop_spatial_streams")
+        self.nss_spin.setRange(1, 8)
+        self.nss_spin.setValue(int(ap.spatial_streams))
+        self.nss_spin.setToolTip("MIMO spatial streams (1-8), shared by all of this "
+                                 "AP's radios. Used for the PHY rate estimate; "
+                                 "it does not change predicted signal strength.")
+        pw.addRow("Spatial streams", _inline(
+            self.nss_spin, "used for PHY rate, not signal strength"))
 
+        # ---- Placement ----
+        pl = self._section("Placement")
+        self.height_spin = _unit_spin(" ft", 0.0, 1e5, 2, ap.mounting_height_ft, 0.5)
+        pl.addRow("Mounting height", _inline(self.height_spin))
+        self.rotation_spin = _unit_spin("°", 0.0, 359.0, 1, ap.rotation_deg, 15.0)
+        self.rotation_spin.setWrapping(True)
+        pl.addRow("Rotation", _inline(self.rotation_spin,
+                                      "aims directional antennas; omni ignore it"))
         self.pattern_combo = QComboBox()
         self.pattern_combo.setObjectName("prop_pattern_plane")
         for p in VALID_PATTERN_PLANES:
             self.pattern_combo.addItem(p)
         self.pattern_combo.setCurrentText(str(ap.pattern_plane))
-        self._form.addRow("Pattern plane:", self.pattern_combo)
+        pl.addRow("Pattern plane", _inline(self.pattern_combo))
 
-        self.height_spin = QDoubleSpinBox()
-        self.height_spin.setRange(0.0, 1e5)
-        self.height_spin.setDecimals(2)
-        self.height_spin.setValue(float(ap.mounting_height_ft))
-        self._form.addRow("Mounting height (ft):", self.height_spin)
-
-        self.enabled_check = QCheckBox("AP enabled (all bands)")
-        self.enabled_check.setChecked(bool(ap.enabled))
-        self._form.addRow(self.enabled_check)
-
-        self._form.addRow(QLabel("<b>Per-band radio configuration</b>"))
-
-        # ---- Per-band sections ----
+        # ---- Radios: one tab per band ----
+        rcard = ui_card(self._body_widget)
+        rv = QVBoxLayout(rcard)
+        rv.setContentsMargins(12, 10, 12, 12)
+        rv.setSpacing(6)
+        rv.addWidget(ui_title("Radios", rcard))
+        rv.addWidget(ui_hint("Each band is its own radio with an antenna, channel "
+                             "and width. A green dot means the radio is on.", rcard))
+        self.radio_tabs = QTabWidget(rcard)
+        self.radio_tabs.setObjectName("prop_radio_tabs")
+        self.radio_tabs.setDocumentMode(True)
+        rv.addWidget(self.radio_tabs)
+        self._body.addWidget(rcard)
         self._band_controls: dict[str, _BandRadioControls] = {}
+        first_on = None
         for band in VALID_BANDS:
-            group = QGroupBox(f"{band} GHz Radio")
-            group_layout = QVBoxLayout(group)
             ctrl = _BandRadioControls(band, ap)
-            group_layout.addWidget(ctrl.widget)
-            self._form.addRow(group)
+            idx = self.radio_tabs.addTab(ctrl.widget, BAND_LABELS[band])
+            ctrl.enabled_check.toggled.connect(
+                lambda on, i=idx: self._mark_tab(i, on))
+            self._mark_tab(idx, ctrl.enabled_check.isChecked())
+            if first_on is None and ctrl.enabled_check.isChecked():
+                first_on = idx
             self._band_controls[band] = ctrl
+        self.radio_tabs.setCurrentIndex(first_on or 0)
+        self._finish(min_width=500, max_height=840)
+
+    def _update_mw(self, dbm: float) -> None:
+        mw = 10.0 ** (float(dbm) / 10.0)
+        self.tx_mw.setText(f"≈ {mw:.1f} mW" if mw < 10 else f"≈ {mw:,.0f} mW")
+
+    def _mark_tab(self, index: int, on: bool) -> None:
+        pm = QPixmap(10, 10)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(16, 185, 129) if on else QColor(203, 213, 225))
+        painter.drawEllipse(1, 1, 8, 8)
+        painter.end()
+        self.radio_tabs.setTabIcon(index, QIcon(pm))
+        band = VALID_BANDS[index]
+        self.radio_tabs.setTabToolTip(
+            index, f"{BAND_LABELS[band]} radio {'on' if on else 'off'}")
 
     def _apply(self) -> None:
         changes: dict = {}
@@ -2952,6 +3489,9 @@ class _APPropsDialog(_PropsDialogBase):
         new_tx = float(self.tx_spin.value())
         if new_tx != self._ap.tx_power_dbm:
             changes["tx_power_dbm"] = new_tx
+        new_nss = int(self.nss_spin.value())
+        if new_nss != int(self._ap.spatial_streams):
+            changes["spatial_streams"] = new_nss
         new_rot = float(self.rotation_spin.value())
         if new_rot != self._ap.rotation_deg:
             changes["rotation_deg"] = new_rot
@@ -2984,3 +3524,8 @@ class _APPropsDialog(_PropsDialogBase):
         finally:
             if macro:
                 stack.endMacro()
+        # Stream count only affects PHY-rate estimates (no RF recompute),
+        # same routing as an NSS edit in the AP table.
+        dispatcher = getattr(self._canvas, "dispatcher", None)
+        if "spatial_streams" in changes and dispatcher is not None:
+            dispatcher.mark_phy_dirty()

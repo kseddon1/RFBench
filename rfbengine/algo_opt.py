@@ -66,7 +66,7 @@ created with ``O_CREAT | O_EXCL`` and never overwritten. ``run(floor)``
 mutates the floor IN MEMORY only (APRecord identity preserved); the bundle
 is never written until the user accepts.
 
-Imports: numpy + stdlib + PyYAML (via rfbengine.vlm.load_config) + sibling
+Imports: numpy + stdlib + PyYAML (via rfbengine.config.load_config) + sibling
 rfbengine modules. Nothing from Qt, Ollama, or any display stack
 (grep-verified acceptance rule).
 """
@@ -96,7 +96,7 @@ from rfbengine.propagation import (
     load_antenna_patterns,
     load_material_losses,
 )
-from rfbengine.vlm import load_config
+from rfbengine.config import load_config
 
 __all__ = [
     "AnnealOptimizer",
@@ -134,7 +134,7 @@ DEFAULT_AUTO_T0: bool = False
 #: New in v1.6.1: number of calibration proposals for auto-t0 (0 = disabled).
 DEFAULT_CALIBRATION_SAMPLES: int = 0
 #: cwd-relative default snapshot directory (``exports/`` is gitignored),
-#: same convention as rfbengine.optimizer.
+#: same convention as the rest of the engine.
 DEFAULT_SNAPSHOT_DIR = Path("exports") / ".best_state"
 
 #: exp() underflow guard: dE/T beyond this is rejected outright.
@@ -494,7 +494,7 @@ class AnnealOptimizer:
                 ap = floor.aps[i]
                 self._tensor[:, :, k] = ap_signal_block(
                     ap, band, material_losses, antennas, catalog, segs_with_ids,
-                    cell=cell, grid_y=grid_y, grid_x=grid_x,
+                    cell=cell, grid_y=grid_y, grid_x=grid_x, floor=floor,
                 )
         else:
             self._tensor = compute_signal(floor, cell)
@@ -539,7 +539,7 @@ class AnnealOptimizer:
             temperature = self.t0
 
         # best_state = lowest-energy state observed, starting from the
-        # pre-optimization state (same contract as the VLM loop).
+        # pre-optimization state.
         self._best_floor = copy.deepcopy(floor)
         self._best_energy = energy_current
         self._best_state_path = self._write_snapshot(
@@ -634,7 +634,7 @@ class AnnealOptimizer:
                         self._tensor[:, :, k] = ap_signal_block(
                             ap, band, material_losses, antennas, catalog,
                             segs_with_ids,
-                            cell=cell, grid_y=grid_y, grid_x=grid_x,
+                            cell=cell, grid_y=grid_y, grid_x=grid_x, floor=floor,
                         )
                 energy_after = self._energy_from_tensor(self._tensor, energy_radios)
             else:
@@ -1075,7 +1075,7 @@ class AnnealOptimizer:
     ) -> Optional[str]:
         """Write-once iteration snapshot ``floor_NNNN.json``; never overwritten.
 
-        Same contract as rfbengine.optimizer (v1.4/v1.5): payload keys
+        Payload keys (unchanged since v1.4/v1.5):
         ``{iteration, energy_before, energy_after, applied, reason, before,
         after}``; ``O_CREAT | O_EXCL`` so a second run in the same directory
         leaves the first run's files byte-identical.
@@ -1112,10 +1112,10 @@ def _ch_key(channel: Any) -> tuple[int, int]:
 
 
 def _load_config_or_defaults(path: Any) -> dict:
-    """yaml config via the pinned ``rfbengine.vlm.load_config``; {} when absent.
+    """yaml config via ``rfbengine.config.load_config``; {} when absent.
 
     A missing/unreadable/malformed config.yaml is not fatal: the optimizer
-    falls back to module defaults (same pattern as rfbengine.optimizer).
+    falls back to module defaults.
     """
     try:
         cfg = load_config(path)

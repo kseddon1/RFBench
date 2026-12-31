@@ -15,6 +15,7 @@ Covers the pinned contracts:
 from __future__ import annotations
 
 import hashlib
+import math
 import statistics
 import sys
 import time
@@ -25,6 +26,7 @@ import pytest
 from rfbengine.floor import Wall
 from rfbengine.geometry import FT_PER_M, fspl_db
 from rfbengine.propagation import (
+    _CLIENT_HEIGHT_FT,
     compute_signal,
     compute_signal_dirty,
     floor_loss_segments,
@@ -49,11 +51,15 @@ from tests.rf_core_fixtures import (
 # sha256 of the contiguous float32 bytes. Verified identical across separate
 # OS processes (two interpreter runs produced this same digest).
 #
-# 2026-12-28: refreshed ab6ebf27… -> 2ab4e2df… by the F8 close-in clamp fix
-# (geometry.FSPL_DISTANCE_EPS_FT 1e-6 ft -> 1 m). Only cells within 1 m of an
-# AP changed; the spot-value test is unaffected (those cells sit > 1 m from any
-# AP). See docs/MATHEMATICS.md §5 and the PROJECT_PLAN decision log.
-GOLDEN_SHA256 = "2ab4e2df5b082286aa260977c8b930b9b08cc2ade626b6c5d81a2d3c6992f710"
+# 2026-12-31: refreshed 2ab4e2df… -> e0b04fe6… by slant-range FSPL
+# (propagation._ap_block and metrics._cell_edge_radius_ft now use slant range
+# sqrt(r_horizontal^2 + (mounting_height - client_height)^2) instead of pure
+# horizontal distance, with CLIENT_HEIGHT_FT = 5.0 ft).
+#: Vertical AP-to-client separation in the fixtures: make_ap_record mounts APs
+#: at 9 ft; propagation assumes a 5 ft client height.
+_V_SEP_FT = 9.0 - _CLIENT_HEIGHT_FT
+
+GOLDEN_SHA256 = "e0b04fe6bc04c3056bf38afdd37da434f1e58f0052ec4f75a1e87cf9ae26beb7"
 
 
 # --------------------------------------------------------------------- shape/grid
@@ -108,10 +114,11 @@ def test_golden_snapshot_frozen():
 
 def test_golden_snapshot_spot_values_exact():
     t = compute_signal(golden_floor(), 1.0)
-    # Exact float32 values frozen from the reference implementation run.
-    assert float(t[0, 0, 0]) == -30.34261703491211
-    assert float(t[37, 50, 1]) == -70.06521606445312
-    assert float(t[74, 99, 2]) == -60.99745178222656
+    # Exact float32 values frozen from the reference implementation run
+    # (slant-range FSPL, client height 5.0 ft, AP mounting height 9.0 ft).
+    assert float(t[0, 0, 0]) == -30.711471557617188
+    assert float(t[37, 50, 1]) == -70.09510803222656
+    assert float(t[74, 99, 2]) == -61.010250091552734
 
 
 def test_determinism_bitwise():
@@ -194,7 +201,8 @@ def test_fspl_matches_geometry_authority():
     freq = ChannelCatalog.load(default_channels_path()).center_mhz("5", 36)
     for (i, j) in [(0, 0), (10, 42), (gy - 1, gx - 1), (37, 50)]:
         cx, cy = (j + 0.5) * 1.0, (i + 0.5) * 1.0
-        d_ft = float(np.hypot(cx - 5.0, cy - 5.0))
+        # Slant range: fixture AP mounted at 9 ft, client at 5 ft -> 4 ft vertical.
+        d_ft = float(np.sqrt((cx - 5.0) ** 2 + (cy - 5.0) ** 2 + _V_SEP_FT ** 2))
         expected = np.float32(20.0 + 2.0 - fspl_db(d_ft, freq))
         assert float(t[i, j, 0]) == pytest.approx(float(expected), rel=1e-6, abs=1e-4)
 
@@ -208,8 +216,8 @@ def test_signal_decreases_with_distance():
     t_far = compute_signal(make_rf_floor([ap_far]), 1.0)
     assert float(t_far[cell_i, cell_j, 0]) < float(t_near[cell_i, cell_j, 0])
     # Decay equals the FSPL difference between the two distances.
-    d_near = abs((cell_j + 0.5) - 5.0)
-    d_far = abs((cell_j + 0.5) - (-200.0))
+    d_near = math.hypot((cell_j + 0.5) - 5.0, _V_SEP_FT)
+    d_far = math.hypot((cell_j + 0.5) - (-200.0), _V_SEP_FT)
     freq = ChannelCatalog.load(default_channels_path()).center_mhz("5", 36)
     expected_drop = fspl_db(d_far, freq) - fspl_db(d_near, freq)
     actual_drop = float(t_near[cell_i, cell_j, 0]) - float(t_far[cell_i, cell_j, 0])
@@ -403,3 +411,41 @@ def test_perf_envelope_dirty_slice_and_full_floor():
 
     assert dirty_median <= 100.0, f"dirty-slice median {dirty_median:.1f} ms > 100 ms"
     assert full_median <= 1000.0, f"full-floor median {full_median:.1f} ms > 1.0 s"
+
+
+# --------------------------------------------------------------- mounting height
+
+
+def test_higher_mounting_height_weakens_signal_nearby():
+    # Slant-range FSPL: raising the AP lengthens every AP->client path, so the
+    # cell directly below it loses signal; far cells barely change.
+    low = make_ap_record("ap-1", x_ft=50.0, y_ft=37.0, band="5")
+    high = make_ap_record("ap-1", x_ft=50.0, y_ft=37.0, band="5")
+    low.mounting_height_ft = 8.0
+    high.mounting_height_ft = 20.0
+    t_low = compute_signal(make_rf_floor([low]), 1.0)
+    t_high = compute_signal(make_rf_floor([high]), 1.0)
+    near_drop = float(t_low[37, 50, 0] - t_high[37, 50, 0])
+    far_drop = float(t_low[37, 0, 0] - t_high[37, 0, 0])
+    assert near_drop > 5.0
+    assert 0.0 < far_drop < near_drop
+
+
+def test_zone_locked_height_drives_rf():
+    # Inside a ceiling zone the RF height is the zone's ceiling height, not the
+    # AP's stored mounting_height_ft.
+    from rfbengine.floor import CeilingZone
+    from rfbengine.propagation import rf_mounting_height_ft
+
+    ap = make_ap_record("ap-1", x_ft=50.0, y_ft=37.0, band="5")
+    ap.mounting_height_ft = 9.0
+    floor = make_rf_floor([ap])
+    t_plain = compute_signal(floor, 1.0)
+    floor.ceiling_zones = [CeilingZone(
+        id="z-1", name="Atrium", polygon_ft=[[40, 30], [60, 30], [60, 45], [40, 45]],
+        ceiling_height_ft=25.0, z_order=0)]
+    assert rf_mounting_height_ft(ap, floor) == 25.0
+    t_zone = compute_signal(floor, 1.0)
+    assert float(t_zone[37, 50, 0]) < float(t_plain[37, 50, 0])
+    # Stored record is never rewritten by the engine.
+    assert ap.mounting_height_ft == 9.0

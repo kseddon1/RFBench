@@ -32,9 +32,8 @@ until every requested file is written). Rationale:
   is a one-shot user action, not a repeating UI update.
 * Synchronous execution keeps the dialog deterministic and trivially testable
   (no thread lifecycle, no event-loop pumping in tests).
-* The unbounded-duration work in this app (the VLM optimization loop) already
-  runs on a QThread in :mod:`rfbui.vlm_panel`; if PDF export ever becomes a
-  latency complaint, the same worker pattern applies here. Recorded in
+* If PDF export ever becomes a latency complaint, move it to a worker
+  QThread (the pattern :mod:`rfbui.algo_panel` uses for the optimizer). Recorded in
   PROJECT_PLAN's decision log by the orchestrator.
 
 The Qt-free engine rule is honored: this module imports PyQt6 (it lives in
@@ -108,7 +107,7 @@ def default_render_pipeline(floor: FloorDesign) -> Optional[bytes]:
 def _load_config() -> dict:
     """Best-effort config.yaml read (frozen M3 schema); {} on any problem."""
     try:
-        from rfbengine.vlm import load_config
+        from rfbengine.config import load_config
 
         return load_config("config.yaml") or {}
     except Exception:  # noqa: BLE001
@@ -133,8 +132,8 @@ class ExportDialog(QDialog):
         and set later via :meth:`set_project`.
     render_pipeline:
         Injectable ``Callable[[FloorDesign], bytes | None]`` producing PNG
-        snapshot bytes for the HTML report (same pattern as ``VLMFitLoop``'s
-        ``render_fn``). ``None`` selects :func:`default_render_pipeline`.
+        snapshot bytes for the HTML report. ``None`` selects
+        :func:`default_render_pipeline`.
     parent:
         Optional Qt parent widget.
     """

@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -41,6 +42,16 @@ from PyQt6.QtWidgets import (
 )
 
 from rfbengine.floor import VALID_OBSTACLE_TYPES, add_obstacle_type
+from rfbui.ui_style import (
+    PANEL_QSS,
+    button,
+    card,
+    empty_state,
+    hint,
+    label,
+    repolish,
+    style_table,
+)
 from rfbui.catalog import (
     MATERIALS_PATH,
     load_materials,
@@ -199,14 +210,23 @@ class WallObstacleManagerPanel(QDockWidget):
         self._catalog_path = catalog_path
         self._materials: list[dict[str, Any]] = load_materials(catalog_path)
 
+        #: Unsaved in-memory catalog edits (cleared by Save Catalog).
+        self._dirty = False
+        #: Descriptions typed for runtime-added obstacle types (built-ins have none).
+        self._obstacle_desc: dict[str, str] = {}
+
         # QDockWidget already owns an internal layout; controls live in a
         # content widget, docked via setWidget.
         content = QWidget()
         content.setObjectName("wall_obstacle_content")
+        content.setStyleSheet(PANEL_QSS)
         layout = QVBoxLayout(content)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(6)
 
         # ---- sub-tabs: Wall Materials | Obstacle Types ----
         self.tabs = QTabWidget(content)
+        self.tabs.setDocumentMode(True)
         layout.addWidget(self.tabs, stretch=1)
 
         self._build_materials_tab()
@@ -214,22 +234,32 @@ class WallObstacleManagerPanel(QDockWidget):
 
         # ---- toolbar ----
         toolbar = QHBoxLayout()
-        self.add_button = QPushButton("New…", content)
+        toolbar.setSpacing(6)
+        self.add_button = button("+ New material", "secondary", content)
         self.add_button.setObjectName("wo_add_button")
-        self.edit_button = QPushButton("Edit…", content)
+        self.edit_button = button("Edit…", "secondary", content)
         self.edit_button.setObjectName("wo_edit_button")
         self.edit_button.setEnabled(False)
-        self.delete_button = QPushButton("Delete", content)
+        self.delete_button = button("Delete", "danger", content)
         self.delete_button.setObjectName("wo_delete_button")
         self.delete_button.setEnabled(False)
-        self.save_button = QPushButton("Save Catalog", content)
+        self.save_button = button("Save catalog", "secondary", content)
         self.save_button.setObjectName("wo_save_button")
         toolbar.addWidget(self.add_button)
         toolbar.addWidget(self.edit_button)
         toolbar.addWidget(self.delete_button)
         toolbar.addStretch(1)
-        toolbar.addWidget(self.save_button)
         layout.addLayout(toolbar)
+        save_row = QHBoxLayout()
+        save_row.setSpacing(6)
+        self.unsaved_label = label("Unsaved — applies now, lost on restart "
+                                   "unless saved.", "warning", content)
+        self.unsaved_label.setObjectName("wo_unsaved_label")
+        self.unsaved_label.setVisible(False)
+        save_row.addWidget(self.unsaved_label, 1)
+        save_row.addStretch(0)
+        save_row.addWidget(self.save_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(save_row)
 
         self._refresh_table()
         self._update_button_states()
@@ -240,6 +270,7 @@ class WallObstacleManagerPanel(QDockWidget):
         self.edit_button.clicked.connect(self._edit)
         self.delete_button.clicked.connect(self._delete)
         self.save_button.clicked.connect(self._save)
+        self.mat_table.doubleClicked.connect(lambda _i: self._edit_material())
 
         self.setWidget(content)
 
@@ -248,17 +279,18 @@ class WallObstacleManagerPanel(QDockWidget):
     def _build_materials_tab(self) -> None:
         widget = QWidget()
         v = QVBoxLayout(widget)
+        v.setContentsMargins(0, 8, 0, 0)
+        v.setSpacing(6)
+        page = card(widget)
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(12, 10, 12, 10)
+        pv.setSpacing(6)
+        pv.addWidget(hint(
+            "Signal lost (dB) each time a ray passes through a wall of this "
+            "material, per band. Double-click a row to edit; hover for its "
+            "source notes.", page))
 
-        hint = QLabel(
-            "Wall materials define per-band penetration loss (dB) used by the "
-            "propagation model. Select a row to view/edit; new materials are "
-            "available to the wall property editor immediately."
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666;")
-        v.addWidget(hint)
-
-        self.mat_table = QTableWidget(0, len(_MATERIAL_COLUMNS), widget)
+        self.mat_table = QTableWidget(0, len(_MATERIAL_COLUMNS), page)
         self.mat_table.setObjectName("wo_material_table")
         self.mat_table.setHorizontalHeaderLabels(list(_MATERIAL_HEADERS))
         hdr = self.mat_table.horizontalHeader()
@@ -273,33 +305,56 @@ class WallObstacleManagerPanel(QDockWidget):
         self.mat_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.mat_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.mat_table.itemSelectionChanged.connect(self._on_material_selection_changed)
-        v.addWidget(self.mat_table, stretch=1)
+        style_table(self.mat_table)
+        # The id is in every row's tooltip; hiding its column gives the
+        # material name the room (the column stays in the model).
+        self.mat_table.setColumnHidden(4, True)
+        # Loss headers wrap ("2.4 GHz" / "dB") so the numeric columns can be
+        # sized to their values and the material name keeps the width.
+        hdr.setStyleSheet("QHeaderView::section { padding: 3px 3px; }")
+        hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter
+                                | Qt.AlignmentFlag.AlignVCenter
+                                | Qt.TextFlag.TextWordWrap)
+        for col in (1, 2, 3):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+            # Wide enough for "2.4 GHz" on one line (+ padding) at any font.
+            self.mat_table.setColumnWidth(col, hdr.fontMetrics().horizontalAdvance("2.4 GHz") + 12)
+        hdr.setMinimumHeight(2 * hdr.fontMetrics().height() + 10)
+        self.mat_empty = empty_state("No wall materials. Add one to give walls a "
+                                     "penetration loss.", page)
+        pv.addWidget(self.mat_empty)
+        pv.addWidget(self.mat_table, stretch=1)
+        v.addWidget(page, stretch=1)
 
-        self.tabs.addTab(widget, "Wall Materials")
+        self.tabs.addTab(widget, "Wall materials")
 
     def _build_obstacle_tab(self) -> None:
         widget = QWidget()
         v = QVBoxLayout(widget)
+        v.setContentsMargins(0, 8, 0, 0)
+        v.setSpacing(6)
+        page = card(widget)
+        pv = QVBoxLayout(page)
+        pv.setContentsMargins(12, 10, 12, 10)
+        pv.setSpacing(6)
+        pv.addWidget(hint(
+            "Types you can pick when placing an obstacle on the canvas. New "
+            "types pass floor validation immediately. Built-in types can't be "
+            "edited or removed.", page))
 
-        hint = QLabel(
-            "Valid obstacle types used when placing obstacles on the canvas. "
-            "New types register here and pass floor validation immediately."
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666;")
-        v.addWidget(hint)
-
-        self.ob_table = QTableWidget(0, 2, widget)
+        self.ob_table = QTableWidget(0, 2, page)
         self.ob_table.setObjectName("wo_obstacle_table")
-        self.ob_table.setHorizontalHeaderLabels(["type", "description"])
+        self.ob_table.setHorizontalHeaderLabels(["Type", "Description"])
         self.ob_table.horizontalHeader().setStretchLastSection(True)
         self.ob_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.ob_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.ob_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.ob_table.itemSelectionChanged.connect(self._on_obstacle_selection_changed)
-        v.addWidget(self.ob_table, stretch=1)
+        style_table(self.ob_table)
+        pv.addWidget(self.ob_table, stretch=1)
+        v.addWidget(page, stretch=1)
 
-        self.tabs.addTab(widget, "Obstacle Types")
+        self.tabs.addTab(widget, "Obstacle types")
 
     # ---------------------------------------------------------------- refresh
 
@@ -322,7 +377,8 @@ class WallObstacleManagerPanel(QDockWidget):
                 f"{float(loss.get('6', 0.0)):g}",
                 str(mat.get("id", "")),
             ]
-            tip = f"id: {mat.get('id', '')}\n{mat.get('notes', '') or ''}".strip()
+            tip = (f"{mat.get('name', '')}\nid: {mat.get('id', '')}\n"
+                   f"{mat.get('notes', '') or ''}").strip()
             for col, text in enumerate(values):
                 item = QTableWidgetItem(text)
                 if 1 <= col <= 3:
@@ -333,13 +389,20 @@ class WallObstacleManagerPanel(QDockWidget):
                 self.mat_table.setItem(row, col, item)
         # ID last at a modest width (drag to widen; full id in the tooltip).
         self.mat_table.setColumnWidth(4, 90)
+        has = bool(self._materials)
+        self.mat_table.setVisible(has)
+        self.mat_empty.setVisible(not has)
 
     def _refresh_obstacles(self) -> None:
         self.ob_table.setRowCount(len(VALID_OBSTACLE_TYPES))
         for row, tid in enumerate(VALID_OBSTACLE_TYPES):
             self.ob_table.setItem(row, 0, QTableWidgetItem(str(tid)))
-            self.ob_table.setItem(row, 1, QTableWidgetItem(""))
-        self.ob_table.resizeColumnsToContents()
+            desc = self._obstacle_desc.get(str(tid))
+            item = QTableWidgetItem(desc if desc is not None else "Built-in")
+            if desc is None:
+                item.setForeground(QColor(148, 163, 184))
+            self.ob_table.setItem(row, 1, item)
+        self.ob_table.resizeColumnToContents(0)
 
     def _on_tab_changed(self, _index: int) -> None:
         self._refresh_table()
@@ -358,16 +421,27 @@ class WallObstacleManagerPanel(QDockWidget):
 
     def _update_button_states(self) -> None:
         idx = self.tabs.currentIndex()
-        if idx == 0:
+        materials = idx == 0
+        # Obstacle types can only be added (no edit/delete, nothing to save),
+        # so those buttons are hidden there rather than shown permanently grey.
+        for w in (self.edit_button, self.delete_button, self.save_button):
+            w.setVisible(materials)
+        self.add_button.setText("+ New material" if materials else "+ New type")
+        self.add_button.setEnabled(True)
+        if materials:
             has = self._selected_material() is not None
             self.delete_button.setEnabled(has)
             self.edit_button.setEnabled(has)
-            self.add_button.setEnabled(True)
         else:
-            has = self._selected_obstacle() is not None
             self.delete_button.setEnabled(False)  # built-in types cannot be deleted
             self.edit_button.setEnabled(False)
-            self.add_button.setEnabled(True)
+        self.unsaved_label.setVisible(materials and self._dirty)
+        self.save_button.setProperty("variant", "primary" if self._dirty else "secondary")
+        repolish(self.save_button)
+
+    def _set_dirty(self, dirty: bool) -> None:
+        self._dirty = dirty
+        self._update_button_states()
 
     def _on_material_selection_changed(self) -> None:
         self._update_button_states()
@@ -394,6 +468,7 @@ class WallObstacleManagerPanel(QDockWidget):
             return
         self._materials.append(new_mat)
         self._refresh_materials()
+        self._set_dirty(True)
         self.catalog_changed.emit()
 
     def _edit(self) -> None:
@@ -417,6 +492,7 @@ class WallObstacleManagerPanel(QDockWidget):
         i = self._materials.index(mat)
         self._materials[i] = updated
         self._refresh_materials()
+        self._set_dirty(True)
         self.catalog_changed.emit()
 
     def _delete(self) -> None:
@@ -438,6 +514,7 @@ class WallObstacleManagerPanel(QDockWidget):
             return
         self._materials.remove(mat)
         self._refresh_materials()
+        self._set_dirty(True)
         self.catalog_changed.emit()
 
     def _add_obstacle_type(self) -> None:
@@ -448,6 +525,7 @@ class WallObstacleManagerPanel(QDockWidget):
             return
         tid, desc = res
         add_obstacle_type(tid)
+        self._obstacle_desc[str(tid)] = desc or ""
         self._refresh_obstacles()
         self.catalog_changed.emit()
 
@@ -459,6 +537,7 @@ class WallObstacleManagerPanel(QDockWidget):
             except OSError as exc:
                 QMessageBox.critical(self, "Save failed", f"Could not write catalog:\n{exc}")
                 return
+            self._set_dirty(False)
             QMessageBox.information(self, "Saved", f"Wall-material catalog written to {self._catalog_path}")
         else:
             QMessageBox.information(

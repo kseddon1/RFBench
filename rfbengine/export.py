@@ -19,7 +19,7 @@ pinned 2026-12-26") and goal spec §5 / §11 / §13:
 - :func:`build_html_report` returns a fully self-contained HTML string
   (inline CSS, base64 data-URI PNG snapshots) so it renders identically in a
   browser and through WeasyPrint. ``render_fn(floor) -> bytes | None`` is
-  injectable (same pattern as the VLMFitLoop); ``None`` (or any non-bytes
+  injectable; ``None`` (or any non-bytes
   value) yields a graceful text-only floor section, never an error. This
   module NEVER imports Qt or rfbui.
 - PDF path: WeasyPrint is imported LAZILY inside :func:`pdf_available` and
@@ -340,30 +340,10 @@ def _snapshot_html(render_fn: Optional[Callable[[FloorDesign], Any]],
     return "<p class='note'>no snapshot rendered for this floor</p>"
 
 
-def _notes_html(notes: Any) -> str:
-    """Render optional VLM notes: None, str, sequence of str, or floor_id map."""
-    if notes is None:
-        return ""
-    if isinstance(notes, str):
-        lines = [notes]
-    elif isinstance(notes, dict):
-        lines = [f"{_esc(str(key))}: {_esc(str(value))}"
-                 for key, value in notes.items()]
-    elif isinstance(notes, Sequence):
-        lines = [_esc(str(item)) for item in notes]
-    else:
-        lines = [_esc(str(notes))]
-    if not lines:
-        return ""
-    body = "".join(f"<li>{line}</li>" for line in lines)
-    return f"<h3>VLM notes</h3><ul>{body}</ul>"
-
-
 def build_html_report(
     project: ProjectDesign,
     *,
     render_fn: Optional[Callable[[FloorDesign], Any]] = None,
-    vlm_notes: Any = None,
     min_rssi_dbm: float = -67.0,
 ) -> str:
     """Build the combined handoff report (spec §11) as a self-contained str.
@@ -373,8 +353,8 @@ def build_html_report(
     (``image_sha256``, ``feet_per_pixel``, px dims), embedded PNG snapshot as a
     base64 data URI when ``render_fn(floor)`` returns bytes (``None`` =>
     graceful text-only section, never an error), AP schedule table, metrics
-    summary via :func:`rfbengine.metrics.metrics_packet` at ``min_rssi_dbm``,
-    and optional VLM notes. HTML is escaped throughout; CSS is inline; images
+    summary via :func:`rfbengine.metrics.metrics_packet` at ``min_rssi_dbm``.
+    HTML is escaped throughout; CSS is inline; images
     are data URIs — no external references of any kind.
     """
     css = (
@@ -420,13 +400,6 @@ def build_html_report(
             )
         parts.append("</table>")
 
-    notes_by_floor: dict[str, Any] = {}
-    global_notes: Any = None
-    if isinstance(vlm_notes, dict):
-        notes_by_floor = dict(vlm_notes)
-    elif vlm_notes is not None:
-        global_notes = vlm_notes
-
     for floor in project.floors:
         parts.append(f"<h2>Floor: {_esc(floor.name)} "
                      f"<span class='note'>(floor_id: "
@@ -465,12 +438,6 @@ def build_html_report(
             parts.append("<p class='note'>no APs on this floor</p>")
         parts.append(f"<h3>Metrics (min_rssi_dbm={_fmt(min_rssi_dbm)})</h3>")
         parts.append(_floor_metrics_html(floor, min_rssi_dbm))
-        if floor.floor_id in notes_by_floor:
-            parts.append(_notes_html(notes_by_floor[floor.floor_id]))
-
-    if global_notes is not None:
-        parts.append("<h2>VLM notes</h2>")
-        parts.append(_notes_html(global_notes))
 
     parts.append("</body></html>")
     return "".join(parts)

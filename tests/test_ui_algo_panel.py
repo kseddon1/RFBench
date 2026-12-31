@@ -5,7 +5,7 @@ IMPORT DISCIPLINE: this module must NOT import PyQt6 (or rfbui.algo_panel /
 rfbui.canvas / tests.ui_qapp) at module level — pytest imports every test
 module during COLLECTION and engine tests in the same process assert
 ``"PyQt6" not in sys.modules``. Qt symbols are bound lazily by the autouse
-``_qt`` fixture at test RUN time (pattern of tests/test_ui_vlm_panel.py).
+``_qt`` fixture at test RUN time.
 
 The panel is tested with an injected fake loop (no real engine run, no
 network, no Ollama): run/stop lifecycle on a QThread, iteration table

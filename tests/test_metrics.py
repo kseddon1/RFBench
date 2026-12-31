@@ -28,7 +28,7 @@ from rfbengine.metrics import (
     estimate_phy_mbps,
     metrics_packet,
 )
-from rfbengine.propagation import compute_signal
+from rfbengine.propagation import _CLIENT_HEIGHT_FT, compute_signal
 from tests.rf_core_fixtures import (
     OMNI,
     OMNI_6,
@@ -151,7 +151,11 @@ def test_cell_edge_radius_free_space_closed_form():
     freq = 5180.0  # 5 GHz ch36 center (catalog authority)
     budget = 20.0 + 2.0 - (-50.0)  # tx + gain - cutoff
     r_m = 10.0 ** ((budget - 20.0 * math.log10(freq) + 27.55) / 20.0)
-    expected = r_m / FT_PER_M
+    # FSPL is over slant range: horizontal r = sqrt(slant^2 - v^2), with the
+    # fixture AP at 9 ft and the 5 ft client height -> v = 4 ft.
+    slant_ft = r_m / FT_PER_M
+    v = 9.0 - _CLIENT_HEIGHT_FT
+    expected = math.sqrt(slant_ft ** 2 - v ** 2)
     assert edge == pytest.approx(expected, rel=1e-9)
     # Sanity: the edge sits inside the floor extent and matches the tensor's
     # first cutoff crossing along +x.
@@ -195,17 +199,22 @@ def test_cell_edge_directional_gain_rotates():
                              antenna_id=YAGI, rotation_deg=0.0)
     ap_rot = make_ap_record("ap-1", x_ft=5.0, y_ft=5.0, band="5",
                             antenna_id=YAGI, rotation_deg=180.0)
-    # cutoff -30 keeps both the main-lobe (~24 ft) and sidelobe (~4.3 ft)
-    # solutions inside the 100 ft extent (r_max = 95 ft).
+    # cutoff -35 keeps both the main-lobe (~42 ft) and sidelobe (~6.4 ft)
+    # solutions inside the 100 ft extent (r_max = 95 ft) and above the 1 m
+    # FSPL clamp.
     e_main = metrics_packet(compute_signal(make_rf_floor([ap_main]), 1.0),
-                            make_rf_floor([ap_main]), cutoff_dbm=-30.0
+                            make_rf_floor([ap_main]), cutoff_dbm=-35.0
                             ).per_ap[0].cell_edge_radius_ft
     e_rot = metrics_packet(compute_signal(make_rf_floor([ap_rot]), 1.0),
-                           make_rf_floor([ap_rot]), cutoff_dbm=-30.0
+                           make_rf_floor([ap_rot]), cutoff_dbm=-35.0
                            ).per_ap[0].cell_edge_radius_ft
     assert e_main is not None and e_rot is not None
-    # 15 dB less budget -> radius smaller by factor 10^(15/20) = sqrt(10)*...
-    assert e_rot == pytest.approx(e_main * 10.0 ** (-15.0 / 20.0), rel=1e-9)
+    # 15 dB less budget -> SLANT range smaller by 10^(15/20); horizontal radii
+    # relate through the 4 ft vertical separation (fixture 9 ft, client 5 ft).
+    v = 9.0 - _CLIENT_HEIGHT_FT
+    slant_main = math.hypot(e_main, v)
+    slant_rot = math.hypot(e_rot, v)
+    assert slant_rot == pytest.approx(slant_main * 10.0 ** (-15.0 / 20.0), rel=1e-9)
 
 
 # --------------------------------------------------------------------- estimate_phy_mbps

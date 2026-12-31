@@ -13,14 +13,15 @@ Contracts (docs/ARCHITECTURE.md "M5 application-shell contracts"):
   (``MainWindow(recompute=...)``); the default computes the full signal tensor
   via :func:`rfbengine.propagation.compute_signal` and renders the heatmap.
 - M5 shell: ``&File`` menu (New Project / Open Bundle / Save Bundle /
-  Save Bundle As / Import Floor-Plan Image / Export… / Exit), tool-palette
+  Save Bundle As / Import Floor-Plan Image / Export… / About RFBench… /
+  Exit), tool-palette
   toolbar (9 exclusive canvas tools + Fit + Unlock Floor), modeless
   ExportDialog. All file pickers route through the monkeypatchable module-level
   helpers ``_pick_open_bundle`` / ``_pick_save_bundle`` / ``_pick_image_file``.
 
 v1.5 (goal RFBench_Canvas_Tools_GOAL.md):
 - ALL docks live in the LEFT dock area, tabified as one sidebar: Layers /
-  APs / VLM / Signal Strength (goal §6 moves the AP dock LEFT).
+  APs / Signal Strength (goal §6 moves the AP dock LEFT).
 - The tensor callback renders BOTH the signal heatmap and the CCI layer
   (``rfbengine.propagation.compute_cci``) when dirty.
 - The Signal Strength tab holds the display-only signal-strength mask sliders
@@ -44,7 +45,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, QSize, Qt
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -57,13 +58,10 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDockWidget,
     QFileDialog,
-    QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
-    QSlider,
     QTableView,
     QToolBar,
     QVBoxLayout,
@@ -94,7 +92,10 @@ from rfbui.export_dialog import ExportDialog
 from rfbui.antenna_panel import AntennaManagerPanel
 from rfbui.wall_obstacle_panel import WallObstacleManagerPanel
 from rfbui.survey_panel import SurveyPanel
-from rfbui.layers_panel import LayerPanel, _CARD_QSS
+from rfbui.ap_panel import APPanel
+from rfbui.toolbar_icons import toolbar_icon
+from rfbui.layers_panel import LayerPanel
+from rfbui.signal_panel import SignalPanel
 
 __all__ = [
     "MainWindow",
@@ -123,8 +124,54 @@ TOOL_LABELS: dict[str, str] = {
     "measure": "Measure",
     "select": "Select",
     "erase": "Erase",
-    "survey_stamp": "Survey Stamp",
+    "survey_stamp": "Survey",
 }
+
+#: Hover help for the tool palette (what the tool does + how to use it).
+TOOL_TIPS: dict[str, str] = {
+    "pan": "Pan — drag to move the view; scroll to zoom. Arrow keys pan too.",
+    "calibrate": "Calibrate — click two points a known distance apart to set "
+                 "the floor-plan scale.",
+    "wall": "Wall — click to start, click to add corners; Enter or double-click "
+            "to finish, Esc to cancel.",
+    "obstacle": "Obstacle — drag a rectangle (racks, elevators, stairs…).",
+    "zone": "Zone — click the corners of a ceiling-height zone; Enter to finish.",
+    "ap_place": "AP Place — click to place an access point; drag an AP to move "
+                "it, R rotates the selected AP.",
+    "measure": "Measure — drag (or click twice) to measure a distance.",
+    "select": "Select — click to select; drag to move; arrow keys nudge, +/- "
+              "lengthen or shorten a wall; right-click for properties.",
+    "erase": "Erase — click a wall, obstacle, zone or AP to delete it.",
+    "survey_stamp": "Survey Stamp — record a walk-survey reading where you click "
+                    "(used by the RF Calibration tab).",
+}
+
+#: Separator goes AFTER these tools (groups: navigate | scale | draw |
+#: inspect/edit | survey), keeping the pinned enum order.
+_TOOL_GROUP_ENDS = frozenset({"pan", "calibrate", "ap_place", "erase"})
+
+_TOOLBAR_QSS = """
+QToolBar {
+    background: #ffffff; border: none; border-bottom: 1px solid #e2e8f0;
+    spacing: 2px; padding: 3px 6px;
+}
+QToolBar::separator { background: #e2e8f0; width: 1px; margin: 6px 4px; }
+QToolButton {
+    color: #334155; background: transparent;
+    border: 1px solid transparent; border-radius: 6px;
+    padding: 2px 3px;
+}
+QToolButton:hover { background: #f1f5f9; border-color: #e2e8f0; }
+QToolButton:pressed { background: #e2e8f0; }
+QToolButton:checked {
+    background: #ccfbf1; color: #0f766e; border-color: #5eead4; font-weight: 600;
+}
+QToolButton:disabled { color: #cbd5e1; }
+QLabel[role="caption"] {
+    color: #64748b; font-weight: 700; font-size: 7pt; letter-spacing: 1px;
+}
+QComboBox { min-height: 22px; }
+"""
 
 
 # ------------------------------------------------------------- file pickers
@@ -216,21 +263,43 @@ class MainWindow(QMainWindow):
         # ---- toolbar: floor switcher, scope, undo/redo ----
         toolbar = self.addToolBar("Main")
         toolbar.setObjectName("main_toolbar")
-        toolbar.addWidget(QLabel(" Floor: "))
+        self._style_toolbar(toolbar)
         self.floor_combo = QComboBox(toolbar)
         self.floor_combo.setObjectName("floor_switcher")
+        self.floor_combo.setMinimumWidth(120)
+        self.floor_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.floor_combo.setToolTip("Floor being edited")
         self.floor_combo.currentIndexChanged.connect(self._switch_floor)
-        toolbar.addWidget(self.floor_combo)
-        toolbar.addWidget(QLabel(" Scope: "))
+        toolbar.addWidget(self._captioned("Floor", self.floor_combo, toolbar))
         self.scope_combo = QComboBox(toolbar)
         self.scope_combo.setObjectName("scope")
         self.scope_combo.addItems(list(SCOPES))
-        toolbar.addWidget(self.scope_combo)
+        self.scope_combo.setToolTip("Floor scope — not used yet; Export… has its own "
+                                    "Current Floor / All Floors choice")
+        toolbar.addWidget(self._captioned("Scope", self.scope_combo, toolbar))
+        toolbar.addSeparator()
 
-        self.undo_action = toolbar.addAction("Undo", self.undo_stack.undo)
+        self.undo_action = toolbar.addAction(toolbar_icon("undo"), "Undo",
+                                             self.undo_stack.undo)
         self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
-        self.redo_action = toolbar.addAction("Redo", self.undo_stack.redo)
+        self.redo_action = toolbar.addAction(toolbar_icon("redo"), "Redo",
+                                             self.undo_stack.redo)
         self.redo_action.setShortcut(QKeySequence("Ctrl+Y"))
+        # Only enabled when there is something to undo/redo; the tooltip
+        # names the edit (e.g. "Undo Move AP ap-1  (Ctrl+Z)").
+        self.undo_stack.canUndoChanged.connect(self.undo_action.setEnabled)
+        self.undo_stack.canRedoChanged.connect(self.redo_action.setEnabled)
+        self.undo_stack.undoTextChanged.connect(
+            lambda t: self.undo_action.setToolTip(
+                f"Undo {t}  (Ctrl+Z)" if t else "Undo  (Ctrl+Z)"))
+        self.undo_stack.redoTextChanged.connect(
+            lambda t: self.redo_action.setToolTip(
+                f"Redo {t}  (Ctrl+Y)" if t else "Redo  (Ctrl+Y)"))
+        self.undo_action.setEnabled(self.undo_stack.canUndo())
+        self.redo_action.setEnabled(self.undo_stack.canRedo())
+        self.undo_action.setToolTip("Undo  (Ctrl+Z)")
+        self.redo_action.setToolTip("Redo  (Ctrl+Y)")
 
         # ---- layer checkboxes (spec §7): visibility ONLY, never dirty ----
         layer_dock = QDockWidget("Layers", self)
@@ -254,7 +323,8 @@ class MainWindow(QMainWindow):
         self.ap_table.resizeColumnsToContents()
         self.ap_dock = QDockWidget("APs", self)
         self.ap_dock.setObjectName("ap_dock")
-        self.ap_dock.setWidget(self.ap_table)
+        self.ap_panel = APPanel(self.ap_table, self.ap_model, parent=self.ap_dock)
+        self.ap_dock.setWidget(self.ap_panel)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.ap_dock)
 
         # ---- M5: tool palette toolbar (9 exclusive canvas tools + Fit +
@@ -320,6 +390,9 @@ class MainWindow(QMainWindow):
         self.save_bundle_as_action = menu.addAction("&Save Bundle As…")
         self.import_image_action = menu.addAction("&Import Floor-Plan Image…")
         self.export_action = menu.addAction("&Export…")
+        menu.addSeparator()
+        self.about_action = menu.addAction("&About RFBench…")
+        menu.addSeparator()
         self.quit_action = menu.addAction("E&xit")
         self.new_project_action.setObjectName("new_project_action")
         self.open_bundle_action.setObjectName("open_bundle_action")
@@ -327,6 +400,7 @@ class MainWindow(QMainWindow):
         self.save_bundle_as_action.setObjectName("save_bundle_as_action")
         self.import_image_action.setObjectName("import_image_action")
         self.export_action.setObjectName("export_action")
+        self.about_action.setObjectName("about_action")
         self.quit_action.setObjectName("quit_action")
 
         self.new_project_action.triggered.connect(self._new_project)
@@ -335,7 +409,14 @@ class MainWindow(QMainWindow):
         self.save_bundle_as_action.triggered.connect(self._save_bundle_as)
         self.import_image_action.triggered.connect(self._import_image)
         self.export_action.triggered.connect(self._open_export_dialog)
+        self.about_action.triggered.connect(self._show_about)
         self.quit_action.triggered.connect(self.close)
+
+    def _show_about(self) -> None:
+        """File ▸ About RFBench…: version, copyright, MIT license."""
+        from rfbui.about_dialog import AboutDialog
+
+        AboutDialog(self).exec()
 
     def _new_project(self) -> None:
         """Empty ProjectDesign via floor.py's real dataclass API (1 floor)."""
@@ -474,12 +555,14 @@ class MainWindow(QMainWindow):
     def _build_tool_palette(self) -> None:
         palette = self.addToolBar("Tools")
         palette.setObjectName("tool_palette")
+        self._style_toolbar(palette)
         group = QActionGroup(self)
         group.setExclusive(True)
         self.tool_actions: dict[str, QAction] = {}
         for tool in Tool:  # enum definition order = contract order
             value = str(tool.value)
-            action = QAction(TOOL_LABELS.get(value, value), self)
+            action = QAction(toolbar_icon(value), TOOL_LABELS.get(value, value), self)
+            action.setToolTip(TOOL_TIPS.get(value, TOOL_LABELS.get(value, value)))
             action.setCheckable(True)
             action.setObjectName(f"tool_{value}")
             action.setData(value)
@@ -489,10 +572,14 @@ class MainWindow(QMainWindow):
             )
             palette.addAction(action)
             self.tool_actions[value] = action
+            if value in _TOOL_GROUP_ENDS:
+                palette.addSeparator()
         if Tool.PAN.value in self.tool_actions:
             self.tool_actions[str(Tool.PAN.value)].setChecked(True)
 
-        self.fit_action = QAction("Fit", self)
+        palette.addSeparator()
+        self.fit_action = QAction(toolbar_icon("fit"), "Fit", self)
+        self.fit_action.setToolTip("Fit — zoom to show the whole floor plan")
         self.fit_action.setObjectName("fit_action")
         self.fit_action.setCheckable(False)
         self.fit_action.triggered.connect(self.canvas.fit_to_floor)
@@ -504,6 +591,25 @@ class MainWindow(QMainWindow):
         self.unlock_action.setChecked(False)
         self.unlock_action.triggered.connect(self._on_unlock_toggled)
         palette.addAction(self.unlock_action)
+        self._sync_unlock_action()
+
+    def _style_toolbar(self, bar: QToolBar) -> None:
+        bar.setStyleSheet(_TOOLBAR_QSS)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        bar.setIconSize(QSize(20, 20))
+
+    @staticmethod
+    def _captioned(caption: str, widget: QWidget, parent: QWidget) -> QWidget:
+        """Small caps caption above a toolbar combo (keeps the bar one row)."""
+        box = QWidget(parent)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(4, 0, 4, 0)
+        v.setSpacing(1)
+        lab = QLabel(caption.upper(), box)
+        lab.setProperty("role", "caption")
+        v.addWidget(lab)
+        v.addWidget(widget)
+        return box
 
     def _set_tool(self, value: str) -> None:
         self.canvas.set_tool(value)
@@ -527,6 +633,11 @@ class MainWindow(QMainWindow):
         locked = self.canvas.floor_locked
         self.unlock_action.blockSignals(True)
         self.unlock_action.setText("Floor Locked" if locked else "Floor Unlocked")
+        self.unlock_action.setIcon(toolbar_icon("lock_closed" if locked else "lock_open"))
+        self.unlock_action.setToolTip(
+            "Floor plan and scale are locked — click to unlock and re-calibrate"
+            if locked else
+            "Floor plan and scale can be re-calibrated — click to lock them")
         self.unlock_action.setChecked(locked)
         self.unlock_action.blockSignals(False)
 
@@ -632,6 +743,8 @@ class MainWindow(QMainWindow):
             box.setChecked(checked)
             box.blockSignals(False)
         self.layer_panel.sync_styles()  # dim hidden layers after a silent sync
+        if hasattr(self, "signal_panel"):
+            self.signal_panel.sync_styles()
         # Band filters: the canvas already loaded them from view_state.
         for band, box in getattr(self, "band_checks", {}).items():
             box.blockSignals(True)
@@ -641,171 +754,52 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------- v1.5 signal strength tab
 
     def _build_signal_dock(self) -> QDockWidget:
-        """Signal-strength mask sliders + explicit Re-calculate (goal §5.4).
+        """Signal Strength tab (rfbui.signal_panel.SignalPanel).
 
-        The sliders are DISPLAY-ONLY: they call ``canvas.set_signal_mask``,
-        which re-renders the last computed tensor and never touches the RF
-        dispatcher (goal §8: hiding cells triggers no recompute).
+        Layer cards, band chips and the mask sliders are DISPLAY-ONLY: the
+        sliders call ``canvas.set_signal_mask``, which re-renders the last
+        computed tensor and never touches the RF dispatcher (goal §8: hiding
+        cells triggers no recompute). Only Re-calculate forces a recompute.
         """
         dock = QDockWidget("Signal Strength", self)
         dock.setObjectName("signal_dock")
-        widget = QWidget(dock)
-        layout = QVBoxLayout(widget)
+        panel = SignalPanel(
+            band_visible=self.canvas.band_visible,
+            mask_min_dbm=self.canvas.mask_min_dbm,
+            mask_max_dbm=self.canvas.mask_max_dbm,
+            bands=tuple(VALID_BANDS),
+            parent=dock,
+        )
+        self.signal_panel = panel
 
-        # --- layer filter checkboxes for Signal / CCI (moved from Layers tab) ---
-        # Signal is on by default; CCI is off by default.
-        # Card-style checkboxes matching the Layers tab look.
-        widget.setStyleSheet(_CARD_QSS)
-        _SWATCH_COLOR = {"heatmap": "#10B981", "cci": "#6366F1"}  # teal / indigo
-        for layer, default_on in (("heatmap", True), ("cci", False)):
-            card = QFrame(widget)
-            card.setObjectName("layerCard")
-            card.setCursor(Qt.CursorShape.PointingHandCursor)
-            card_lay = QHBoxLayout(card)
-            card_lay.setContentsMargins(10, 8, 10, 8)
-            card_lay.setSpacing(10)
-
-            swatch = QLabel(card)
-            swatch.setFixedSize(18, 18)
-            swatch.setStyleSheet(
-                f"background-color: {_SWATCH_COLOR[layer]}; "
-                f"border-radius: 3px; border: 1px solid #cbd5e1;"
-            )
-            card_lay.addWidget(swatch)
-
-            name = QLabel(LAYER_LABELS[layer], card)
-            name.setObjectName("layerName")
-            card_lay.addWidget(name, 1)
-
-            box = QCheckBox(card)
-            box.setObjectName(f"layer_{layer}")
-            box.setChecked(default_on)
+        for layer, box in panel.layer_checks.items():
             box.toggled.connect(
                 lambda checked, name=layer: self.canvas.set_layer_visible(
-                    name, bool(checked)
-                )
-            )
-            box.toggled.connect(
-                lambda checked, c=card: c.setProperty("off", "false" if checked else "true")
-                    or c.style().unpolish(c)
-                    or c.style().polish(c)
-            )
-            card_lay.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
-
-            layout.addWidget(card)
+                    name, bool(checked)))
             self.layer_checks[layer] = box
-        layout.addSpacing(8)
 
-        # --- band filter: which bands' radios feed the Signal + CCI layers ---
-        # Display-only (re-renders cached tensors; never dirties the RF
-        # dispatcher). Per-AP band on/off lives in the AP table / properties.
-        bands_box = QGroupBox("Bands in heatmap", widget)
-        bands_box.setObjectName("band_filter_group")
-        bands_layout = QHBoxLayout(bands_box)
-        self.band_checks: dict[str, QCheckBox] = {}
-        for band in VALID_BANDS:
-            box = QCheckBox(BAND_LABELS[band], bands_box)
-            box.setObjectName(f"band_filter_{band}")
-            box.setChecked(self.canvas.band_visible(band))
+        self.band_checks: dict[str, QCheckBox] = dict(panel.band_checks)
+        for band, box in self.band_checks.items():
             box.toggled.connect(
-                lambda checked, b=band: self.canvas.set_band_visible(b, bool(checked))
-            )
-            bands_layout.addWidget(box)
-            self.band_checks[band] = box
-        layout.addWidget(bands_box)
-        layout.addSpacing(8)
+                lambda checked, b=band: self.canvas.set_band_visible(b, bool(checked)))
 
-        layout.addWidget(QLabel("Min dBm (hide weaker):"))
-        self.signal_min_slider = QSlider(Qt.Orientation.Horizontal, widget)
-        self.signal_min_slider.setObjectName("signal_min_slider")
-        self.signal_min_slider.setRange(-100, -30)
-        self.signal_min_slider.setValue(int(self.canvas.mask_min_dbm))
-        self.signal_min_label = QLabel(self._fmt_dbm(self.canvas.mask_min_dbm))
-        self.signal_min_label.setObjectName("signal_min_label")
-        layout.addWidget(self.signal_min_slider)
-        layout.addWidget(self.signal_min_label)
-
-        layout.addWidget(QLabel("Max dBm (hide stronger):"))
-        self.signal_max_slider = QSlider(Qt.Orientation.Horizontal, widget)
-        self.signal_max_slider.setObjectName("signal_max_slider")
-        self.signal_max_slider.setRange(-100, 0)
-        self.signal_max_slider.setValue(int(self.canvas.mask_max_dbm))
-        self.signal_max_label = QLabel(self._fmt_dbm(self.canvas.mask_max_dbm))
-        self.signal_max_label.setObjectName("signal_max_label")
-        layout.addWidget(self.signal_max_slider)
-        layout.addWidget(self.signal_max_label)
-
+        self.signal_min_slider = panel.min_slider
+        self.signal_max_slider = panel.max_slider
+        self.signal_min_label = panel.min_label
+        self.signal_max_label = panel.max_label
         self.signal_min_slider.valueChanged.connect(self._on_signal_mask_changed)
         self.signal_max_slider.valueChanged.connect(self._on_signal_mask_changed)
 
-        self.recalculate_button = QPushButton("Re-calculate", widget)
-        self.recalculate_button.setObjectName("recalculate_button")
+        self.recalculate_button = panel.recalculate_button
         self.recalculate_button.clicked.connect(self._on_recalculate)
-        layout.addWidget(self.recalculate_button)
 
-        layout.addWidget(QLabel(""))  # separator
-        layout.addWidget(self._build_signal_legend())
-
-        layout.addStretch(1)
-
-        dock.setWidget(widget)
+        dock.setWidget(panel)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         return dock
 
-    def _build_signal_legend(self) -> QWidget:
-        """Color legend: signal strength zones + CCI gradient (user request)."""
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(6)
-
-        # --- Signal strength ---
-        layout.addWidget(QLabel("<b>Signal Strength (dBm)</b>"))
-        steps = [
-            (139, 0, 0, "-90 to -80"),
-            (220, 38, 38, "-80 to -70"),
-            (234, 88, 12, "-70 to -60"),
-            (34, 197, 94, "-60 to -50"),
-            (74, 222, 128, "-50 to -40"),
-            (134, 239, 172, "-40 to -30"),
-            (209, 250, 229, "-30 to -20"),
-            (173, 216, 230, "≥ -20"),
-        ]
-        for r, g, b, label in steps:
-            row = QHBoxLayout()
-            swatch = QFrame()
-            swatch.setFixedSize(20, 16)
-            swatch.setStyleSheet(
-                f"QFrame {{ background-color: rgb({r},{g},{b}); border: 1px solid #555; }}"
-            )
-            row.addWidget(swatch)
-            row.addWidget(QLabel(label))
-            row.addStretch(1)
-            layout.addLayout(row)
-
-        # --- CCI ---
-        layout.addWidget(QLabel("<b>Co-Channel Interference (CCI)</b>"))
-        cci_grad = QFrame()
-        cci_grad.setFixedHeight(14)
-        cci_grad.setStyleSheet(
-            "QFrame {"
-            "background: qlineargradient("
-            "x1:0, y1:0, x2:1, y2:0, "
-            "stop:0 #4a90e2, stop:0.5 #7b2cbf, stop:1 #a855f7);"
-            "border: 1px solid #555;"
-            "}"
-        )
-        cci_row = QHBoxLayout()
-        cci_row.addWidget(QLabel("Low"))
-        cci_row.addWidget(cci_grad, stretch=1)
-        cci_row.addWidget(QLabel("High"))
-        layout.addLayout(cci_row)
-
-        return widget
-
     @staticmethod
-    def _fmt_dbm(value: int) -> str:
-        return f"{value} dBm"
+    def _fmt_dbm(value: float) -> str:
+        return SignalPanel.fmt_dbm(value)
 
     def _on_signal_mask_changed(self) -> None:
         """Slider change -> display-only mask window (no RF recompute)."""
@@ -833,7 +827,7 @@ class MainWindow(QMainWindow):
         Missing file/keys degrade to {} (canvas built-in v1.4 defaults apply).
         """
         try:
-            from rfbengine.vlm import load_config
+            from rfbengine.config import load_config
 
             cfg = load_config(DEFAULT_CONFIG_PATH)
             ap = (cfg.get("defaults") or {}).get("ap") or {}

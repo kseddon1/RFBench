@@ -21,8 +21,8 @@ MetricsPacket semantics (pinned in PROJECT_PLAN decision log):
 
 ``PerApSummary.cell_edge_radius_ft`` (see :func:`_cell_edge_radius_ft`):
 the radius along the 0-deg azimuth (+x ray from the AP) at which the predicted
-signal — tx_power_dbm + azimuth pattern gain at 0 deg azimuth - FSPL - wall
-crossing losses, the same model as ``propagation.compute_signal`` — first drops
+signal — tx_power_dbm + azimuth pattern gain at 0 deg azimuth - FSPL(slant
+range, see ``propagation``) - wall crossing losses, the same model as ``propagation.compute_signal`` — first drops
 to <= cutoff_dbm, searched within the floor extent ``0 < r <= width_px *
 feet_per_pixel - x_ft``. ``None`` means the signal never drops to the cutoff
 within that extent (e.g. very high tx power or very low cutoff): the predicted
@@ -49,7 +49,9 @@ from rfbengine.channels import ChannelCatalog, default_channels_path
 from rfbengine.geometry import FSPL_DISTANCE_EPS_FT, FT_PER_M
 from rfbengine.propagation import (
     AntennaPattern,
+    _CLIENT_HEIGHT_FT,
     floor_loss_segments,
+    rf_mounting_height_ft,
     load_antenna_patterns,
     load_material_losses,
 )
@@ -78,7 +80,7 @@ GI_REFERENCE_US: float = 400.0
 
 @dataclass(frozen=True)
 class PerApSummary:
-    """Per-AP rollup for the VLM loop (spec §10 step 4)."""
+    """Per-AP rollup (coverage edge, channel, power) for metrics and export."""
 
     ap_id: str
     position_ft: tuple[float, float]
@@ -132,7 +134,8 @@ def _cell_edge_radius_ft(
     """Radius along the +x ray where predicted signal first <= cutoff_dbm.
 
     Model (identical physics to ``propagation.compute_signal``): signal(r) =
-    tx_power_dbm + gain(0-deg azimuth) - FSPL(r) - L(r), where L(r) is the sum
+    tx_power_dbm + gain(0-deg azimuth) - FSPL(sqrt(r^2 + v^2)) - L(r), where
+    v = RF mounting height - client height and L(r) is the sum
     of per-crossing ``loss_db[band]`` for wall/obstacle segments the ray
     segment AP -> (x_ft + r, y_ft) properly crosses. FSPL is strictly
     increasing in r and L is a non-decreasing step function, so signal(r) is
@@ -189,8 +192,11 @@ def _cell_edge_radius_ft(
     thresholds = sorted(losses_at)
 
     # Scan constant-loss intervals (lo, hi] in increasing r; on each, solve
-    # FSPL(r) = base - L in closed form: 20log10(r_m) = base - L - 20log10(f) + 27.55.
+    # FSPL(slant) = base - L in closed form for the slant range, then convert
+    # to horizontal r = sqrt(slant^2 - v^2).
     two_f = 20.0 * math.log10(freq_mhz)
+    # Slant-range FSPL: vertical AP-to-client separation (zone-aware height).
+    vertical_sep = rf_mounting_height_ft(ap, floor) - _CLIENT_HEIGHT_FT
     cum = 0.0
     lo = 0.0
     n = len(thresholds)
@@ -199,9 +205,18 @@ def _cell_edge_radius_ft(
         hi_eff = min(hi, r_max)
         if lo >= hi_eff:
             break  # thresholds ascending: every later interval is empty too
-        # Solve max(r, eps)*FT_PER_M = 10**((base - cum - 20log10(f) + 27.55)/20)
-        r_m = 10.0 ** ((base - cum - two_f + 27.55) / 20.0)
-        r_sol = r_m / FT_PER_M
+        # Solve max(slant, eps)*FT_PER_M = 10**((base - cum - 20log10(f) + 27.55)/20)
+        # FSPL is evaluated over slant range sqrt(r^2 + v^2), v = mounting height
+        # minus client height. Convert the solved slant range back to horizontal r.
+        slant_m = 10.0 ** ((base - cum - two_f + 27.55) / 20.0)
+        slant_ft = slant_m / FT_PER_M
+        if slant_ft <= abs(vertical_sep):
+            # The cutoff slant range is within the vertical separation alone:
+            # the signal is already <= cutoff at horizontal r = 0 on this
+            # interval, so the crossing sits at the interval start.
+            r_sol = 0.0
+        else:
+            r_sol = math.sqrt(slant_ft * slant_ft - vertical_sep * vertical_sep)
         # Degenerate guard: FSPL clamps distance at FSPL_DISTANCE_EPS_FT; if the
         # solution falls below the clamp the signal is flat there — report the clamp.
         r_eff = max(r_sol, FSPL_DISTANCE_EPS_FT)

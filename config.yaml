@@ -1,24 +1,12 @@
-# RFBench M3 configuration — schema pinned in docs/ARCHITECTURE.md ("M3 VLM-loop contracts").
-# Engine reads this via rfbengine.vlm.load_config(); no credentials belong here.
-vlm:
-  endpoint: "http://localhost:11434"
-  multimodal_model: "qwen4:35b-a3b-q4_K_M"
-  text_model: "gemma4:26b"
-  timeout_s: 120
+# RFBench configuration. Read via rfbengine.config.load_config();
+# no credentials belong here.
 grid:
   feet_per_cell: 1.0
 metrics:
   min_rssi_dbm: -67.0
 
-optimizer:
-  min_delta_pct: 0.5
-  max_iterations: 20
-  convergence_delta_pct: 0.1
-
-# v1.6: deterministic algorithmic optimizer (rfbengine/algo_opt.py —
-# simulated annealing + periodic graph-coloring channel repair). Replaces the
-# VLM tab; the vlm:/optimizer: sections above stay for backward compatibility
-# (rfbengine/vlm.py and rfbengine/optimizer.py remain importable, unwired).
+# Deterministic algorithmic optimizer (rfbengine/algo_opt.py — simulated
+# annealing + periodic graph-coloring channel repair).
 algo_optimizer:
   lam_cov: 1.0
   lam_cci: 1.0
@@ -47,7 +35,8 @@ algo_optimizer:
 defaults:
   ap:
     name_template: "AP {n}"
-    tx_power_dbm: 20.0
+    tx_power_dbm: 13.0
+    spatial_streams: 2        # MIMO streams (1-8); drives PHY-rate estimates
     mounting_height_ft: 10.0
     bands:
       "2.4":

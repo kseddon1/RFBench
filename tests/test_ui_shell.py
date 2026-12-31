@@ -136,10 +136,36 @@ def test_file_menu_actions_exist_with_pinned_objectnames_and_texts():
         ("save_bundle_as_action", "&Save Bundle As…"),
         ("import_image_action", "&Import Floor-Plan Image…"),
         ("export_action", "&Export…"),
+        ("about_action", "&About RFBench…"),
         ("quit_action", "E&xit"),
     ]
     actual = [(a.objectName(), a.text()) for a in actions]
     assert actual == expected
+    win.close()
+
+
+def test_about_dialog_shows_version_copyright_and_mit_license(monkeypatch):
+    from PyQt6.QtWidgets import QDialog
+    from rfbui.about_dialog import AboutDialog, app_version
+
+    shown = []
+    monkeypatch.setattr(QDialog, "exec", lambda self: (shown.append(self), 1)[1])
+    win = MainWindow()
+    find_action(win, "about_action").trigger()
+    assert len(shown) == 1 and isinstance(shown[0], AboutDialog)
+    dlg = shown[0]
+    assert dlg.copyright_label.text() == "Copyright © 2026 Kirk Seddon"
+    assert dlg.version_label.text() == f"Version {app_version()}"
+    assert app_version() != "unknown"
+    text = dlg.license_view.toPlainText()
+    assert text.startswith("MIT License")
+    assert "Copyright (c) 2026 Kirk Seddon" in text
+    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
+    # The dialog shows the repository LICENSE file verbatim.
+    import os
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "LICENSE"),
+              encoding="utf-8") as fh:
+        assert text == fh.read().strip()
     win.close()
 
 
@@ -283,7 +309,7 @@ def test_fit_and_unlock_actions_present():
     unlock = find_action(win, "unlock_floor_action")
     assert fit.text() == "Fit"
     assert not fit.isCheckable()
-    assert unlock.text() == "Unlock Floor"
+    assert unlock.text() == "Floor Unlocked"
     assert unlock.isCheckable()
     # no floor -> not locked -> action unchecked
     assert not unlock.isChecked()

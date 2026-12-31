@@ -191,7 +191,8 @@ def test_ap_marker_is_circle_with_name_label_above():
 def test_ap_defaults_come_from_config():
     win = MainWindow(project=make_project())
     d = win.canvas.ap_defaults
-    assert d.get("tx_power_dbm") == 20.0
+    assert d.get("tx_power_dbm") == 13.0
+    assert d.get("spatial_streams") == 2
     assert d.get("name_template") == "AP {n}"
     # Per-band radio config comes from config.yaml defaults.ap.bands.
     assert d["bands"]["5"]["antenna_id"] == "omni_collinear_6dbi"
@@ -207,7 +208,7 @@ def test_ap_defaults_come_from_config():
     assert ap.bands["5"].antenna_id == "omni_collinear_6dbi"
     assert ap.bands["5"].channel == 36
     assert ap.bands["5"].width_mhz == 20
-    assert ap.tx_power_dbm == 20.0
+    assert ap.tx_power_dbm == 13.0
     assert ap.mounting_height_ft == 10.0
 
 
@@ -445,26 +446,28 @@ def test_show_coverage_snapshot_shows_top_dbm_and_channel(monkeypatch):
     monkeypatch.setattr(QDialog, "exec", capture_exec)
     cv._show_coverage_snapshot(QPointF(10.5, 10.5))
     dlg = captured[0]
-    # Top signal strength label
-    labels = dlg.findChildren(QLabel)
-    label_texts = [l.text() for l in labels]
-    assert any("Top signal strength:" in t for t in label_texts), label_texts
-    assert any("-50.0 dBm" in t for t in label_texts), label_texts
-    # Table columns: AP, Signal Strength, Channel
+    # Headline tiles: top signal strength and best PHY rate.
+    top = dlg.findChild(QLabel, "snapshot_top_signal")
+    assert top is not None and top.text() == "-50.0 dBm"
+    label_texts = [l.text() for l in dlg.findChildren(QLabel)]
+    assert "Top signal strength" in label_texts, label_texts
+    # One row per radio: band/channel, signal, width, streams, MCS, PHY rate.
     table = dlg.findChild(QTableWidget)
     assert table is not None
-    assert table.columnCount() == 3
-    hdr = [table.horizontalHeaderItem(c).text() for c in range(3)]
-    assert hdr == ["AP", "Signal Strength", "Channel(s)"], hdr
-    # Row 0: strongest AP first. Channel(s) cell is "{band}:{channel}" per
-    # enabled band (spec §4); only band "5" is enabled here -> "5:36".
-    assert table.item(0, 0).text() == "AP One"
-    assert table.item(0, 1).text() == "-50.0 dBm"
-    assert table.item(0, 2).text() == "5:36"
-    # Row 1: weaker AP second
-    assert table.item(1, 0).text() == "AP Two"
-    assert table.item(1, 1).text() == "-80.0 dBm"
-    assert table.item(1, 2).text() == "5:40"
+    hdr = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert hdr == ["AP", "Band · Ch", "Signal Strength", "Width", "Streams",
+                   "MCS", "PHY Rate"], hdr
+    # Row 0: strongest AP first (only the 5 GHz radio is enabled).
+    # -50 dBm @ 20 MHz meets MCS 11 (-52 dBm); 2 streams -> 2 x 143.4 Mb/s.
+    assert [table.item(0, c).text() for c in range(7)] == [
+        "AP One", "5 GHz · 36", "-50.0 dBm", "20 MHz", "2",
+        "11  1024-QAM 5/6", "286.8 Mb/s"]
+    # Row 1: weaker AP. -80 dBm only meets MCS 0 (-82 dBm): 2 x 8.6 Mb/s.
+    assert [table.item(1, c).text() for c in range(7)] == [
+        "AP Two", "5 GHz · 40", "-80.0 dBm", "20 MHz", "2",
+        "0  BPSK 1/2", "17.2 Mb/s"]
+    best = dlg.findChild(QLabel, "snapshot_best_phy")
+    assert best is not None and "286.8 Mb/s" in best.text() and "AP One" in best.text()
 
 
 # ------------------------------------------------------------- SELECT / drag
@@ -527,11 +530,32 @@ def test_context_menu_properties_edits_persist_and_dirty():
     assert ap.tx_power_dbm == 30.0
     assert cv.dispatcher.tensor_pending is True  # tx is RF-dirty
     cv.undo_stack.undo()
-    assert ap.tx_power_dbm == 20.0
+    assert ap.tx_power_dbm == 13.0  # default placed-AP tx power
     menu.close()
 
 
-def test_zone_property_edit_never_dirties_tensor():
+def test_ap_properties_edit_spatial_streams():
+    cv = make_canvas()
+    cv.set_tool(Tool.AP_PLACE)
+    press(cv, 50, 50)
+    ap = cv.floor.aps[0]
+    assert ap.spatial_streams == 2  # default
+    cv.dispatcher.flush()
+    cv.show_entity_properties("ap", ap.id)
+    dlg = cv._property_dialogs[-1]
+    assert dlg.nss_spin.value() == 2
+    assert (dlg.nss_spin.minimum(), dlg.nss_spin.maximum()) == (1, 8)
+    dlg.nss_spin.setValue(4)
+    dlg._apply_and_accept()
+    assert ap.spatial_streams == 4
+    # PHY-only: streams never trigger an RF recompute.
+    assert cv.dispatcher.tensor_pending is False
+    assert cv.dispatcher.phy_pending is True
+    cv.undo_stack.undo()
+    assert ap.spatial_streams == 2
+
+
+def test_zone_height_edit_dirties_tensor():
     cv = make_canvas()
     zone = cv.floor.ceiling_zones[0]
     cv.show_entity_properties("zone", zone.id)
@@ -540,8 +564,8 @@ def test_zone_property_edit_never_dirties_tensor():
     dlg.height_spin.setValue(14.0)
     dlg._apply_and_accept()
     assert zone.ceiling_height_ft == 14.0
-    # 2-D ceiling math never feeds propagation: tensor must stay clean.
-    assert cv.dispatcher.tensor_pending is False
+    # Zone height feeds slant-range FSPL for zone-locked APs: tensor-dirty.
+    assert cv.dispatcher.tensor_pending is True
     cv.undo_stack.undo()
     assert zone.ceiling_height_ft == 12.0
 

@@ -8,7 +8,9 @@
     "notes": [
       "gain/beamwidth/sidelobe are catalog-typical planning estimates, not measured patterns; beamwidth_deg is the horizontal-plane 3 dB beamwidth; sidelobe_db is the first sidelobe level relative to the main lobe (negative dB = below main lobe).",
       "No web verification performed: these are generic catalog archetypes, not vendor-specific SKUs; values are planning estimates labeled as such.",
-      "2026-12-30: Cisco vendor entries (ids cisco_*) added from Cisco data sheets / install guides / antenna reference guide; gains are vendor peak gains, beamwidths vendor azimuth 3 dB figures; sidelobe_db on Cisco directional entries remains a planning estimate. See each entry's notes for the source and any cross-document discrepancy."
+      "2026-12-30: Cisco vendor entries (ids cisco_*) added from Cisco data sheets / install guides / antenna reference guide; gains are vendor peak gains, beamwidths vendor azimuth 3 dB figures; sidelobe_db on Cisco directional entries remains a planning estimate. See each entry's notes for the source and any cross-document discrepancy.",
+      "2026-12-31: added Ubiquiti U6+ and U7 Outdoor (internal directional + external omni) entries from Ubiquiti datasheets/techspecs, and Cisco CW-ANT-T-O3-N / CW-ANT-T-D4-N tri-band entries (CW9177E external antennas) from the Cisco Wireless 9177 Series data sheet and the antennas' installation guides. Directional sidelobe_db values are planning estimates.",
+      "2026-12-31: added Cisco CW9177I (integrated omni) and CW9177D (integrated directional, 70x70) entries from the Cisco Wireless 9177 Series data sheet, Table 7. Directional sidelobe_db values are planning estimates."
     ]
   },
   "antennas": [
@@ -281,6 +283,168 @@
       "beamwidth_deg": 31,
       "sidelobe_db": -15,
       "notes": "C9124AXE external antenna. Four-port dual-band polarization-diverse directional array; azimuth 31 deg both bands (-NS = self-identifying). 5 GHz gain 13 dBi. sidelobe_db is a planning estimate (vendor gives no front-to-back/sidelobe figure); the engine applies it to everything outside the azimuth 3 dB beamwidth. Gain: Cisco 9124AX Hardware Installation Guide (hardware-features), supported external antennas; beamwidth: Cisco Aironet and Catalyst Antennas and Accessories Reference Guide. C9124AXE certified up to 13 dBi; Cisco does not support third-party antennas."
+    },
+    {
+      "id": "ubiquiti_u6plus_int_24",
+      "name": "Ubiquiti U6+ internal (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 3.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Ubiquiti U6+ datasheet / techspecs.ui.com (antenna gain 2.4 GHz 3 dBi, 5 GHz 5.4 dBi). Ceiling-mount 2x2 Wi-Fi 6 AP; no 6 GHz radio."
+    },
+    {
+      "id": "ubiquiti_u6plus_int_5",
+      "name": "Ubiquiti U6+ internal (5 GHz)",
+      "band": "5",
+      "gain_dbi": 5.4,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Ubiquiti U6+ datasheet / techspecs.ui.com (antenna gain 2.4 GHz 3 dBi, 5 GHz 5.4 dBi). Ceiling-mount 2x2 Wi-Fi 6 AP; no 6 GHz radio."
+    },
+    {
+      "id": "ubiquiti_u7outdoor_dir_24",
+      "name": "Ubiquiti U7 Outdoor internal directional (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": 90,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 90 deg x elevation 90 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. Source: Ubiquiti U7 Outdoor datasheet / techspecs.ui.com. The AP is software-switchable between its internal directional antenna and the included external omnis (RP-SMA); pick the entry that matches the configured mode. No 6 GHz radio."
+    },
+    {
+      "id": "ubiquiti_u7outdoor_dir_5",
+      "name": "Ubiquiti U7 Outdoor internal directional (5 GHz)",
+      "band": "5",
+      "gain_dbi": 12.5,
+      "beamwidth_deg": 45,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 45 deg x elevation 45 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. Source: Ubiquiti U7 Outdoor datasheet / techspecs.ui.com. The AP is software-switchable between its internal directional antenna and the included external omnis (RP-SMA); pick the entry that matches the configured mode. No 6 GHz radio."
+    },
+    {
+      "id": "ubiquiti_u7outdoor_omni_24",
+      "name": "Ubiquiti U7 Outdoor external omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 3.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Elevation 30 deg. Source: Ubiquiti U7 Outdoor datasheet / techspecs.ui.com. The AP is software-switchable between its internal directional antenna and the included external omnis (RP-SMA); pick the entry that matches the configured mode. No 6 GHz radio."
+    },
+    {
+      "id": "ubiquiti_u7outdoor_omni_5",
+      "name": "Ubiquiti U7 Outdoor external omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 4.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Elevation 30 deg. Source: Ubiquiti U7 Outdoor datasheet / techspecs.ui.com. The AP is software-switchable between its internal directional antenna and the included external omnis (RP-SMA); pick the entry that matches the configured mode. No 6 GHz radio."
+    },
+    {
+      "id": "cisco_cw_ant_t_o3_24",
+      "name": "Cisco CW-ANT-T-O3-N tri-band omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. CW9177E external antenna: 8-port tri-band omni, dual-polarized, N-type, self-identifying. Per-band peak gain from the Cisco Wireless 9177 Series data sheet (Table 7: 5 / 6 / 5 dBi at 2.4 / 5 / 6 GHz; product name 'Cisco 5/6/5dBi'). The CW-ANT-T-O3-N installation guide gives a per-port range of 3.2-4.8 dBi."
+    },
+    {
+      "id": "cisco_cw_ant_t_o3_5",
+      "name": "Cisco CW-ANT-T-O3-N tri-band omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. CW9177E external antenna: 8-port tri-band omni, dual-polarized, N-type, self-identifying. Per-band peak gain from the Cisco Wireless 9177 Series data sheet (Table 7: 5 / 6 / 5 dBi at 2.4 / 5 / 6 GHz; product name 'Cisco 5/6/5dBi'). The CW-ANT-T-O3-N installation guide gives a per-port range of 3.2-4.8 dBi."
+    },
+    {
+      "id": "cisco_cw_ant_t_o3_6",
+      "name": "Cisco CW-ANT-T-O3-N tri-band omni (6 GHz)",
+      "band": "6",
+      "gain_dbi": 5.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. CW9177E external antenna: 8-port tri-band omni, dual-polarized, N-type, self-identifying. Per-band peak gain from the Cisco Wireless 9177 Series data sheet (Table 7: 5 / 6 / 5 dBi at 2.4 / 5 / 6 GHz; product name 'Cisco 5/6/5dBi'). The CW-ANT-T-O3-N installation guide gives a per-port range of 3.2-4.8 dBi."
+    },
+    {
+      "id": "cisco_cw_ant_t_d4_24",
+      "name": "Cisco CW-ANT-T-D4-N tri-band directional (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 8.6,
+      "beamwidth_deg": 85,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 85 deg x elevation 45 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. CW9177E external antenna: 8-port tri-band directional, cross-polarized, N-type, self-identifying. Per-band peak gain and beamwidth from the Cisco Wireless 9177 Series data sheet (Table 7: 8.6 dBi 85x45, 8.2 dBi 90x40, 8.4 dBi 90x40 at 2.4 / 5 / 6 GHz); beamwidths match the CW-ANT-T-D4-N installation guide (azimuth 85 / 90 / 90 deg). Cisco lists front-to-back > 20 dB. Product name 'Cisco 8/8/8dBi'."
+    },
+    {
+      "id": "cisco_cw_ant_t_d4_5",
+      "name": "Cisco CW-ANT-T-D4-N tri-band directional (5 GHz)",
+      "band": "5",
+      "gain_dbi": 8.2,
+      "beamwidth_deg": 90,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 90 deg x elevation 40 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. CW9177E external antenna: 8-port tri-band directional, cross-polarized, N-type, self-identifying. Per-band peak gain and beamwidth from the Cisco Wireless 9177 Series data sheet (Table 7: 8.6 dBi 85x45, 8.2 dBi 90x40, 8.4 dBi 90x40 at 2.4 / 5 / 6 GHz); beamwidths match the CW-ANT-T-D4-N installation guide (azimuth 85 / 90 / 90 deg). Cisco lists front-to-back > 20 dB. Product name 'Cisco 8/8/8dBi'."
+    },
+    {
+      "id": "cisco_cw_ant_t_d4_6",
+      "name": "Cisco CW-ANT-T-D4-N tri-band directional (6 GHz)",
+      "band": "6",
+      "gain_dbi": 8.4,
+      "beamwidth_deg": 90,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 90 deg x elevation 40 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. CW9177E external antenna: 8-port tri-band directional, cross-polarized, N-type, self-identifying. Per-band peak gain and beamwidth from the Cisco Wireless 9177 Series data sheet (Table 7: 8.6 dBi 85x45, 8.2 dBi 90x40, 8.4 dBi 90x40 at 2.4 / 5 / 6 GHz); beamwidths match the CW-ANT-T-D4-N installation guide (azimuth 85 / 90 / 90 deg). Cisco lists front-to-back > 20 dB. Product name 'Cisco 8/8/8dBi'."
+    },
+    {
+      "id": "cisco_cw9177i_int_24",
+      "name": "Cisco CW9177I internal omni (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 4.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177I integrated omni: 4 / 6 / 6 dBi at 2.4 / 5 / 6 GHz). Outdoor Wi-Fi 7 tri-band AP."
+    },
+    {
+      "id": "cisco_cw9177i_int_5",
+      "name": "Cisco CW9177I internal omni (5 GHz)",
+      "band": "5",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177I integrated omni: 4 / 6 / 6 dBi at 2.4 / 5 / 6 GHz). Outdoor Wi-Fi 7 tri-band AP."
+    },
+    {
+      "id": "cisco_cw9177i_int_6",
+      "name": "Cisco CW9177I internal omni (6 GHz)",
+      "band": "6",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": null,
+      "sidelobe_db": null,
+      "notes": "Omnidirectional in azimuth (beamwidth null). Vendor peak gain; elevation pattern not modeled in 2-D math. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177I integrated omni: 4 / 6 / 6 dBi at 2.4 / 5 / 6 GHz). Outdoor Wi-Fi 7 tri-band AP."
+    },
+    {
+      "id": "cisco_cw9177d_int_24",
+      "name": "Cisco CW9177D internal directional (2.4 GHz)",
+      "band": "2.4",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": 70,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 70 deg x elevation 70 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177D integrated directional: 8 dBi / 6 dBi / 8 dBi at 2.4 / 5 / 6 GHz, 70x70 beamwidth on every band). Outdoor Wi-Fi 7 tri-band AP."
+    },
+    {
+      "id": "cisco_cw9177d_int_5",
+      "name": "Cisco CW9177D internal directional (5 GHz)",
+      "band": "5",
+      "gain_dbi": 6.0,
+      "beamwidth_deg": 70,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 70 deg x elevation 70 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177D integrated directional: 8 dBi / 6 dBi / 8 dBi at 2.4 / 5 / 6 GHz, 70x70 beamwidth on every band). Outdoor Wi-Fi 7 tri-band AP."
+    },
+    {
+      "id": "cisco_cw9177d_int_6",
+      "name": "Cisco CW9177D internal directional (6 GHz)",
+      "band": "6",
+      "gain_dbi": 8.0,
+      "beamwidth_deg": 70,
+      "sidelobe_db": -15,
+      "notes": "Directional; azimuth 70 deg x elevation 70 deg. sidelobe_db is a planning estimate (-15 dB, same convention as the other Cisco directional entries); the engine applies it to everything outside the azimuth 3 dB beamwidth. Source: Cisco Wireless 9177 Series data sheet, Table 7 (CW9177D integrated directional: 8 dBi / 6 dBi / 8 dBi at 2.4 / 5 / 6 GHz, 70x70 beamwidth on every band). Outdoor Wi-Fi 7 tri-band AP."
     }
   ]
 }
