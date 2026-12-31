@@ -603,7 +603,7 @@ class CanvasView(QGraphicsView):
         self.grid_snap_enabled: bool = True
         self.grid_snap_ft: float = 1.0
         #: Ctrl+arrow nudge step for moving a selected entity (ft).
-        self.nudge_step_ft: float = 0.5
+        self.nudge_step_ft: float = 0.25
         #: Injectable: pixels-span -> known real distance in feet (calibration).
         self.known_distance_provider: Optional[Callable[[float], float]] = None
         self.min_rssi_dbm: float = -67.0
@@ -667,6 +667,7 @@ class CanvasView(QGraphicsView):
         self._last_context_menu: Optional[QMenu] = None
 
         self._cum_scale: float = 1.0
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_drag_mode()
 
     # ------------------------------------------------------------- model wiring
@@ -830,6 +831,10 @@ class CanvasView(QGraphicsView):
     # ------------------------------------------------------------------ mouse
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Give the canvas focus so Ctrl+arrow keys (layout pan or entity
+            # nudge) reach this widget even after clicking a toolbar/dock.
+            self.setFocus()
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self._floor is not None
@@ -1053,9 +1058,10 @@ class CanvasView(QGraphicsView):
                     self.undo_stack.redo()
                 event.accept()
                 return
-        if ctrl and key in (Qt.Key.Key_Left, Qt.Key.Key_Right,
-                            Qt.Key.Key_Up, Qt.Key.Key_Down):
-            # Nudge the selected entity precisely (undoable).
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right,
+                   Qt.Key.Key_Up, Qt.Key.Key_Down):
+            # Arrow keys: move the selected entity precisely, or pan the
+            # layout when nothing is selected.
             if self._selection is not None and self._floor is not None:
                 kind, ent_id = self._selection
                 rec = self._find_entity(kind, ent_id)
@@ -1063,6 +1069,11 @@ class CanvasView(QGraphicsView):
                     self._nudge_selected(kind, rec, key)
                     event.accept()
                     return
+            else:
+                # Nothing selected: nudge the view (layout pan).
+                self._pan_layout(key)
+                event.accept()
+                return
         if key == Qt.Key.Key_Escape:
             self._cancel_pending()
             event.accept()
@@ -1623,6 +1634,29 @@ class CanvasView(QGraphicsView):
         self.status_message.emit(
             f"moved {kind} {rec.id} ({dx:+.2f}, {dy:+.2f}) ft")
 
+    def _pan_layout(self, key) -> None:
+        """Nudge the view (layout pan) when nothing is selected.
+
+        Shifts the scroll bars by a fixed pixel step so the layout always
+        moves visibly regardless of the feet-per-pixel calibration.
+        """
+        step_px = 20  # fixed pixel step for layout pan
+        dx = dy = 0
+        if key == Qt.Key.Key_Left:
+            dx = -step_px
+        elif key == Qt.Key.Key_Right:
+            dx = step_px
+        elif key == Qt.Key.Key_Up:
+            dy = -step_px
+        elif key == Qt.Key.Key_Down:
+            dy = step_px
+        else:
+            return
+        h = self.horizontalScrollBar()
+        v = self.verticalScrollBar()
+        h.setValue(h.value() + int(round(dx)))
+        v.setValue(v.value() + int(round(dy)))
+
     # -- measure / ruler
 
     def _measure_click(self, pt: QPointF) -> None:
@@ -1790,10 +1824,52 @@ class CanvasView(QGraphicsView):
         self.entities_changed.emit()
 
     def _after_property_edit(self, kind: str, record) -> None:
-        """Scene refresh + ``entities_changed`` after a property edit (v1.5)."""
+        """Scene refresh + ``entities_changed`` after a property edit (v1.5).
+
+        Refreshes the scene item for the edited entity so that moved walls,
+        obstacles, and zones actually move on canvas — not just in the data
+        model.
+        """
         if kind == "ap":
             self._refresh_ap_items(record)
+        elif kind == "wall":
+            self._refresh_wall_item(record)
+        elif kind == "obstacle":
+            self._refresh_obstacle_item(record)
+        elif kind == "zone":
+            self._refresh_zone_item(record)
         self.entities_changed.emit()
+
+    def _refresh_wall_item(self, wall) -> None:
+        """Rebuild the wall scene path from updated ``points_ft``."""
+        items = self._items.get(wall.id)
+        if not items:
+            return
+        from PyQt6.QtGui import QPainterPath
+        path = QPainterPath()
+        pts = wall.points_ft
+        if pts:
+            path.moveTo(pts[0][0], pts[0][1])
+            for p in pts[1:]:
+                path.lineTo(p[0], p[1])
+        items[0].setPath(path)
+
+    def _refresh_obstacle_item(self, ob) -> None:
+        """Reposition the obstacle scene item from updated ``x_ft``/``y_ft``."""
+        items = self._items.get(ob.id)
+        if not items:
+            return
+        items[0].setPos(ob.x_ft, ob.y_ft)
+        items[0].setRotation(ob.rotation_deg)
+
+    def _refresh_zone_item(self, zone) -> None:
+        """Rebuild the zone scene polygon from updated ``polygon_ft``."""
+        items = self._items.get(zone.id)
+        if not items:
+            return
+        from PyQt6.QtGui import QPolygonF
+        polygon = QPolygonF([QPointF(x, y) for x, y in zone.polygon_ft])
+        items[0].setPolygon(polygon)
 
     def show_entity_properties(self, kind: str, ent_id: str) -> None:
         """Open the non-modal property editor for one entity (v1.5 goal §4).
@@ -2085,10 +2161,18 @@ class CanvasView(QGraphicsView):
                           else self._base_pen.get(ent_id, _ENTITY_PEN))
 
     def _set_selection(self, sel: Optional[tuple[str, str]]) -> None:
-        """Set the selection, re-highlight, and notify listeners (v1.5)."""
+        """Set the selection, re-highlight, and notify listeners (v1.5).
+
+        Grabs canvas focus when an entity is selected so that Ctrl+arrow
+        nudges reach this widget's keyPressEvent.
+        """
         self._selection = sel
         self._apply_selection_highlight()
         self.selection_changed.emit(sel)
+        if sel is not None:
+            # Selected entity: grab focus so Ctrl+arrow nudges reach
+            # this widget's keyPressEvent.
+            self.setFocus()
 
     @property
     def selection(self) -> Optional[tuple[str, str]]:

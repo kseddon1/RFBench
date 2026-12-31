@@ -44,7 +44,7 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import (
     QAction,
     QActionGroup,
@@ -898,6 +898,26 @@ class MainWindow(QMainWindow):
 
     def _set_status(self, message: str) -> None:
         self.statusBar().showMessage(message)
+
+    def event(self, event) -> None:  # noqa: N802 (Qt naming)
+        """Intercept arrow keys at the window level before any child widget
+        (dock, toolbar, table view) can consume them.
+
+        - Entity selected: canvas moves the object (undoable nudge).
+        - Nothing selected: canvas pans the layout view.
+        Other events fall through to the default handler.
+        """
+        if event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (
+                Qt.Key.Key_Left,
+                Qt.Key.Key_Right,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
+            ):
+                self.canvas.keyPressEvent(event)
+                return True
+        return super().event(event)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
