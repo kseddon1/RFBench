@@ -118,6 +118,8 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QHeaderView,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -267,8 +269,13 @@ _MEASURE_PEN.setCosmetic(True)
 _HIGHLIGHT_PEN = QPen(QColor(234, 88, 12), 3)
 _HIGHLIGHT_PEN.setCosmetic(True)
 _HALO_FILL = QColor(241, 245, 249, 210)
-_AP_MARKER = QColor(37, 99, 235, 200)
+_AP_MARKER = QColor(37, 99, 235, 220)
 _SLATE_GREYOUT = QColor(71, 85, 105)
+
+#: AP dot radius in screen px (screen-constant at every zoom / calibration).
+_AP_MARKER_RADIUS_PX = 4.0
+#: Screen-constant gap (px) between the AP dot edge and its name label.
+_AP_LABEL_GAP_PX = 6.0
 
 _WALL_SNAP_MODE = "0/45/90"
 
@@ -326,7 +333,8 @@ def _ask_known_distance_ft(parent=None) -> Optional[float]:
 
 
 _MATERIAL_CHOICES: Optional[list[tuple[str, str, dict[str, float]]]] = None
-_ANTENNA_CHOICES: Optional[list[tuple[str, str, float]]] = None
+_ANTENNA_CHOICES: Optional[list[tuple[str, str, float, str]]] = None
+_ANTENNA_CATALOG: Optional[list[dict[str, Any]]] = None
 
 
 def _data_file(name: str) -> Path:
@@ -370,6 +378,26 @@ def _antenna_choices() -> list[tuple[str, str, float, str]]:
         except (OSError, ValueError, TypeError, AttributeError):
             _ANTENNA_CHOICES = []
     return _ANTENNA_CHOICES
+
+
+def _antenna_catalog() -> list[dict[str, Any]]:
+    """Full antenna entries from data/antennas.json, cached.
+
+    Each entry is the raw catalog dict (id, name, band, gain_dbi,
+    beamwidth_deg, sidelobe_db, notes). Used to render the antenna pattern
+    info in the AP properties dialog.
+    """
+    global _ANTENNA_CATALOG
+    if _ANTENNA_CATALOG is None:
+        try:
+            data = json.loads(_data_file("antennas.json").read_text("utf-8"))
+            _ANTENNA_CATALOG = [
+                e for e in data.get("antennas", [])
+                if isinstance(e, dict) and isinstance(e.get("id"), str)
+            ]
+        except (OSError, ValueError, TypeError, AttributeError):
+            _ANTENNA_CATALOG = []
+    return _ANTENNA_CATALOG
 
 
 def _ap_name_from_template(defaults: dict, n: int) -> str:
@@ -596,6 +624,10 @@ class CanvasView(QGraphicsView):
         self._calib_first_vp = None
         self._obstacle_anchor: Optional[QPointF] = None
         self._ap_drag: Optional[tuple[APRecord, QGraphicsItemGroup, tuple[float, float]]] = None
+        #: v1.7: in-progress AP rotation drag (ap, group, start_rot_deg, start_pt).
+        self._ap_rotate_drag: Optional[
+            tuple[APRecord, QGraphicsItemGroup, float, QPointF]
+        ] = None
         self._measure_first: Optional[QPointF] = None
         self._selection: Optional[tuple[str, str]] = None  # (kind, id)
         self._preview_item: Optional[QGraphicsItem] = None
@@ -811,6 +843,10 @@ class CanvasView(QGraphicsView):
                 f"AP {self._ap_drag[0].id}: ({pt.x():.1f}, {pt.y():.1f}) ft")
             event.accept()
             return
+        if self._ap_rotate_drag is not None:
+            self._update_ap_rotation_drag(self.mapToScene(event.position().toPoint()))
+            event.accept()
+            return
         if self._obstacle_anchor is not None:
             self._update_preview(self._make_obstacle_preview(
                 self._rect_preview(self._obstacle_anchor,
@@ -828,6 +864,10 @@ class CanvasView(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton:
             if self._ap_drag is not None:
                 self._commit_ap_drag()
+                event.accept()
+                return
+            if self._ap_rotate_drag is not None:
+                self._commit_ap_rotation_drag()
                 event.accept()
                 return
             if self._obstacle_anchor is not None:
@@ -1024,7 +1064,7 @@ class CanvasView(QGraphicsView):
             ap = self._selected_ap()
             if ap is not None:
                 old = ap.rotation_deg
-                new = (old + 45.0) % 360.0
+                new = (old + 15.0) % 360.0
                 self._push(APRotationCommand(ap, old, new))
                 self._refresh_ap_items(ap)
                 self._mark_tensor()
@@ -1054,10 +1094,16 @@ class CanvasView(QGraphicsView):
         if tool == Tool.AP_PLACE:
             ap = self._ap_at(pt)
             if ap is not None:
-                # Capture the TRUE pre-drag position for undo (v1.5: dragging
-                # with SELECT uses the same command; old must be the stored
-                # position, not the grab point).
-                self._ap_drag = (ap, self._items[ap.id][0], (ap.x_ft, ap.y_ft))
+                if self._clicked_bore(pt, ap):
+                    # Drag the bore line to rotate the AP.
+                    self._ap_rotate_drag = (ap, self._items[ap.id][0],
+                                            ap.rotation_deg, pt)
+                else:
+                    # Capture the TRUE pre-drag position for undo (v1.5:
+                    # dragging with SELECT uses the same command; old must be
+                    # the stored position, not the grab point).
+                    self._ap_drag = (ap, self._items[ap.id][0],
+                                     (ap.x_ft, ap.y_ft))
             else:
                 self._place_ap(pt)
             return True
@@ -1076,9 +1122,14 @@ class CanvasView(QGraphicsView):
             elif tool == Tool.SELECT and hit is not None and hit[0] == "ap":
                 ap = self._selected_ap()
                 if ap is not None:
-                    # v1.5: SELECT-tool left-click-hold drags the AP.
-                    self._ap_drag = (ap, self._items[ap.id][0],
-                                     (ap.x_ft, ap.y_ft))
+                    if self._clicked_bore(pt, ap):
+                        # Drag the bore line to rotate the AP around its centre.
+                        self._ap_rotate_drag = (ap, self._items[ap.id][0],
+                                                ap.rotation_deg, pt)
+                    else:
+                        # v1.5: SELECT-tool left-click-hold drags the AP.
+                        self._ap_drag = (ap, self._items[ap.id][0],
+                                         (ap.x_ft, ap.y_ft))
             return True
         return False
 
@@ -1407,14 +1458,89 @@ class CanvasView(QGraphicsView):
             self._push(APPositionCommand(ap, old, new))
             self._mark_tensor()
 
+    def _update_ap_rotation_drag(self, pt: QPointF) -> None:
+        """Live-update AP rotation while dragging the bore (aim) line.
+
+        The angle is measured from the AP centre to the cursor in scene
+        feet; scene +y is DOWN so the result matches the canvas bearing the
+        bore line points toward. Updated live on ap.rotation_deg and the bore
+        item is refreshed; the undoable command is pushed on release.
+        """
+        drag = self._ap_rotate_drag
+        if drag is None or self._floor is None:
+            return
+        ap, _group, _start_rot, _start_pt = drag
+        cx, cy = ap.x_ft, ap.y_ft
+        angle = math.degrees(math.atan2(pt.y() - cy, pt.x() - cx)) % 360.0
+        ap.rotation_deg = angle
+        self._refresh_ap_items(ap)
+        self.status_message.emit(f"AP {ap.id}: rotation {angle:.1f}°")
+
+    def _commit_ap_rotation_drag(self) -> None:
+        drag = self._ap_rotate_drag
+        self._ap_rotate_drag = None
+        if drag is None or self._floor is None:
+            return
+        ap, _group, start_rot, _start_pt = drag
+        old_rot = start_rot % 360.0
+        new_rot = ap.rotation_deg % 360.0
+        # Normalise the shortest delta so a full 360 sweep isn't one command.
+        delta = (new_rot - old_rot + 180.0) % 360.0 - 180.0
+        if abs(delta) > 1e-6:
+            self._push(APRotationCommand(ap, old_rot, new_rot))
+            self._mark_tensor()
+            self._refresh_ap_items(ap)
+        self.status_message.emit(f"AP {ap.id}: rotation {new_rot:.1f}°")
+
     def _ap_at(self, pt: QPointF) -> Optional[APRecord]:
+        """AP nearest the scene point, either by centre proximity or by a hit
+        on its bore (rotation-handle) line. The bore extends 8 ft from the
+        centre — beyond the ~2 ft centre tolerance — so a click on the bore
+        line still resolves to its AP."""
         if self._floor is None:
             return None
         tol = max(self.hit_tolerance_ft, 2.0)
         for ap in self._floor.aps:
             if math.hypot(pt.x() - ap.x_ft, pt.y() - ap.y_ft) <= tol:
                 return ap
+        # Bore-line hits: the rotation handle reaches past the centre tolerance.
+        for ap in self._floor.aps:
+            if self._clicked_bore(pt, ap):
+                return ap
         return None
+
+    def _clicked_bore(self, scene_pt: QPointF, ap: APRecord) -> bool:
+        """True if the scene click lands on the AP's bore (aim) line.
+
+        The bore line is the AP's rotation handle: dragging it rotates the AP
+        around its centre. Everything else on the AP (dot / label) drags to
+        move instead. Clicks *on the marker dot* (within its radius) are
+        treated as move-drags, not rotation-drags, so grabbing the AP by its
+        dot still drags it. Hit-tested geometrically (scene-feet distance to
+        the bore segment) because scene hit-testing collapses
+        QGraphicsItemGroup children to the group itself.
+        """
+        if self._floor is None:
+            return False
+        cx, cy = ap.x_ft, ap.y_ft
+        # Exclude the marker dot itself: grabbing the dot moves the AP;
+        # only the bore line beyond the dot rotates it.
+        r = self._ap_marker_radius_ft()
+        if math.hypot(scene_pt.x() - cx, scene_pt.y() - cy) <= r:
+            return False
+        rad = math.radians(ap.rotation_deg)
+        # Bore line: 8 ft long from the centre, pointing at rotation_deg.
+        ex, ey = cx + 8.0 * math.cos(rad), cy + 8.0 * math.sin(rad)
+        dx, dy = ex - cx, ey - cy
+        seg_len_sq = dx * dx + dy * dy
+        if seg_len_sq == 0:
+            return False
+        t = ((scene_pt.x() - cx) * dx + (scene_pt.y() - cy) * dy) / seg_len_sq
+        t = max(0.0, min(1.0, t))
+        closest_x = cx + t * dx
+        closest_y = cy + t * dy
+        dist = math.hypot(scene_pt.x() - closest_x, scene_pt.y() - closest_y)
+        return dist <= self.hit_tolerance_ft
 
     def _selected_ap(self) -> Optional[APRecord]:
         if self._floor is None or self._selection is None:
@@ -1530,6 +1656,11 @@ class CanvasView(QGraphicsView):
             if d <= max(tol, 1.0) and d < best_d + 1e-9:
                 best_d = min(best_d, d)
                 best = ("ap", ap.id)
+        # Bore-line hits: the rotation handle reaches past the centre tolerance.
+        for ap in self._floor.aps:
+            if self._clicked_bore(pt, ap):
+                best = ("ap", ap.id)
+                break
         return best
 
     @staticmethod
@@ -1634,7 +1765,7 @@ class CanvasView(QGraphicsView):
             marker = items[1]
             marker.prepareGeometryChange()
             marker.setRect(-r, -r, 2.0 * r, 2.0 * r)
-            self._position_ap_label(items[4], r, 2.0 / self._view_scale())
+            self._position_ap_label(items[4], r)
             self._size_halo(items[3], items[4])
 
     # ------------------------------------------------------------- scene items
@@ -1719,41 +1850,54 @@ class CanvasView(QGraphicsView):
         return item
 
     def _ap_marker_radius_ft(self) -> float:
-        """AP dot radius in scene feet: ALWAYS ~6 px on screen (v1.5 fix).
+        """AP dot radius in scene feet: screen-constant at every zoom / calibration.
 
-        Screen-constant, NOT calibration-dependent: the old ``3 * fpp`` form
-        made the dot scale with the px->ft calibration (a dense calibration
-        ballooned it; the user reported "the AP was very large"). Radius is
-        ``3 / view_scale`` scene feet so the on-screen diameter is 6 px at
-        every zoom level and every calibration. Re-applied on calibration
-        changes AND view-scale changes (wheel zoom, fit, reset).
+        The old ``3 * fpp`` form made the dot scale with the px->ft calibration
+        (a dense calibration ballooned it; the user reported "the AP was very
+        large"). Radius is ``_AP_MARKER_RADIUS_PX / view_scale`` scene feet so
+        the on-screen diameter stays fixed (~8 px) at every zoom level and
+        every calibration. Re-applied on calibration changes AND view-scale
+        changes (wheel zoom, fit, reset).
         """
-        scale = self.transform().m11()
-        return 3.0 / scale if scale > 0 else 3.0
+        scale = self._view_scale()
+        return _AP_MARKER_RADIUS_PX / scale if scale > 0 else _AP_MARKER_RADIUS_PX
 
     def _view_scale(self) -> float:
         """Current view magnification (px per scene foot), >= epsilon."""
         scale = self.transform().m11()
         return scale if scale > 0 else 1.0
 
-    @staticmethod
-    def _position_ap_label(label: QGraphicsSimpleTextItem, r_ft: float,
-                            gap_ft: float = 2.0) -> None:
-        """Center the AP name ABOVE the marker dot (v1.5 goal §4.4).
+    def _position_ap_label(self, label: QGraphicsSimpleTextItem, r_ft: float,
+                            gap_px: float = _AP_LABEL_GAP_PX) -> None:
+        """Center the AP name just above the marker dot, screen-constant.
 
-        ``gap_ft`` is in scene feet; callers pass a screen-constant gap
-        (``2 / view_scale``) so the label stays glued to the dot at any zoom.
+        Every offset is converted from screen pixels to scene feet via the
+        current view scale, so the label keeps a fixed pixel gap above the
+        dot at any zoom level and after any recalibration. Previously the
+        label's pixel height was added directly to scene-feet values, which
+        made the label drift away from the dot once the calibration or zoom
+        moved away from a 1:1 transform.
         """
+        scale = self._view_scale()
+        if scale <= 0:
+            scale = 1.0
         br = label.boundingRect()
-        label.setPos(-br.width() / 2.0, -(r_ft + gap_ft + br.height()))
+        gap_ft = gap_px / scale
+        text_h_ft = br.height() / scale
+        label.setPos(-br.width() / (2.0 * scale), -(r_ft + gap_ft + text_h_ft))
 
     def _make_ap_items(self, ap: APRecord) -> list[QGraphicsItem]:
         group = QGraphicsItemGroup()
         r = self._ap_marker_radius_ft()
         marker = QGraphicsEllipseItem(-r, -r, 2.0 * r, 2.0 * r)
         marker.setBrush(QBrush(_AP_MARKER))
-        marker.setPen(QPen(_AP_MARKER_PEN))
-        bore = QGraphicsLineItem(0, 0, 4.0, 0)
+        marker_pen = QPen(QColor(30, 58, 138))  # dark blue ring around the dot
+        marker_pen.setWidthF(2.0)
+        marker_pen.setCosmetic(True)  # stays crisp at every zoom
+        marker.setPen(marker_pen)
+        # Bore (aim) line: indicates the direction the AP's antenna points and
+        # doubles as the rotation handle — drag it to rotate the AP.
+        bore = QGraphicsLineItem(0, 0, 8.0, 0)
         bore_pen = QPen(QColor(30, 58, 138), 2)
         bore_pen.setCosmetic(True)  # pen() returns a copy, so set on the pen before assigning
         bore.setPen(bore_pen)
@@ -1766,7 +1910,7 @@ class CanvasView(QGraphicsView):
         label = QGraphicsSimpleTextItem(ap.name or ap.id)
         label.setFont(QFont("Sans", 10))
         label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
-        self._position_ap_label(label, r, 2.0 / self._view_scale())
+        self._position_ap_label(label, r)
         group.addToGroup(marker)
         group.addToGroup(bore)
         group.addToGroup(halo)
@@ -1796,8 +1940,7 @@ class CanvasView(QGraphicsView):
         text = ap.name or ap.id
         if label.text() != text:
             label.setText(text)
-            self._position_ap_label(label, items[1].rect().height() / 2.0,
-                                     2.0 / self._view_scale())
+            self._position_ap_label(label, items[1].rect().height() / 2.0)
             self._size_halo(items[3], label)
         # keep the label upright: rotate halo/label compensation not needed since
         # only the bore line carries rotation
@@ -1937,6 +2080,7 @@ class CanvasView(QGraphicsView):
         self._calib_first_vp = None
         self._obstacle_anchor = None
         self._ap_drag = None
+        self._ap_rotate_drag = None
         self._measure_first = None
         self._clear_preview()
 
@@ -2206,25 +2350,96 @@ class _PropsDialogBase(QDialog):
         pass
 
 
+class _MaterialPicker(QWidget):
+    """Scrollable, searchable material selector for property dialogs.
+
+    Replaces the QComboBox material pick. A combo-box popup grows with the
+    catalog (32 entries today) and can run off the bottom of the screen;
+    this widget keeps every choice inside a bounded, scrollable area so no
+    choice is ever hidden, and a filter line edit narrows the list when the
+    catalog is large.
+    """
+
+    def __init__(self, parent=None, include_none: bool = False,
+                 current_id: str | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Filter materials…")
+        self.filter_edit.setClearButtonEnabled(True)
+        layout.addWidget(self.filter_edit)
+
+        self.list = QListWidget()
+        self.list.setObjectName("prop_material_list")
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setUniformItemSizes(True)
+        # Show several choices at once but stay bounded; the scroll bar
+        # appears when the catalog is taller than this.
+        self.list.setMinimumHeight(260)
+        layout.addWidget(self.list, stretch=1)
+
+        self._include_none = include_none
+        self._populate()
+        self.filter_edit.textChanged.connect(self._filter)
+        if current_id is not None:
+            self._select_id(current_id)
+
+    # ---------------------------------------------------------------- data
+
+    def _entries_full(self) -> list[tuple[str | None, str]]:
+        entries: list[tuple[str | None, str]] = []
+        if self._include_none:
+            entries.append((None, "(no material — lossless)"))
+        for mid, name, losses in _material_choices():
+            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
+                              for b in ("2.4", "5", "6"))
+            entries.append((mid, f"{name} ({mid}) — {bands}"))
+        return entries
+
+    def _populate(self) -> None:
+        self.list.clear()
+        for eid, text in self._entries_full():
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, eid)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsSelectable)
+            self.list.addItem(item)
+
+    def _filter(self, text: str) -> None:
+        needle = text.lower()
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setHidden(needle not in item.text().lower())
+
+    def _select_id(self, material_id: str | None) -> None:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == material_id:
+                self.list.setCurrentItem(item)
+                return
+        self.list.setCurrentItem(None)
+
+    def material_id(self) -> str | None:
+        """Selected material id, or None for '(no material)' / nothing."""
+        item = self.list.currentItem()
+        if item is None:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+
 class _WallPropsDialog(_PropsDialogBase):
     """Wall properties: material selection (goal §4.1)."""
 
     def __init__(self, canvas: "CanvasView", wall, parent=None) -> None:
         super().__init__(canvas, f"Wall properties — {wall.id}", parent)
         self._wall = wall
-        self.material_combo = QComboBox()
-        self.material_combo.setObjectName("prop_material")
-        for mid, name, losses in _material_choices():
-            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
-                              for b in ("2.4", "5", "6"))
-            self.material_combo.addItem(f"{name} ({mid}) — {bands}", mid)
-        idx = self.material_combo.findData(wall.material_id)
-        if idx >= 0:
-            self.material_combo.setCurrentIndex(idx)
-        self._form.addRow("Material:", self.material_combo)
+        self.material_picker = _MaterialPicker(current_id=wall.material_id)
+        self._form.addRow("Material:", self.material_picker)
 
     def _apply(self) -> None:
-        mid = self.material_combo.currentData()
+        mid = self.material_picker.material_id()
         if mid is not None and mid != self._wall.material_id:
             self._canvas._push(EntityPropertyCommand(
                 self._canvas, "wall", self._wall,
@@ -2244,17 +2459,9 @@ class _ObstaclePropsDialog(_PropsDialogBase):
         self.type_combo.setCurrentText(str(obstacle.type))
         self._form.addRow("Type:", self.type_combo)
 
-        self.material_combo = QComboBox()
-        self.material_combo.setObjectName("prop_material")
-        self.material_combo.addItem("(no material — lossless)", None)
-        for mid, name, losses in _material_choices():
-            bands = ", ".join(f"{b}: {losses.get(b, '?')} dB"
-                              for b in ("2.4", "5", "6"))
-            self.material_combo.addItem(f"{name} ({mid}) — {bands}", mid)
-        idx = self.material_combo.findData(obstacle.material_id)
-        if idx >= 0:
-            self.material_combo.setCurrentIndex(idx)
-        self._form.addRow("Material:", self.material_combo)
+        self.material_picker = _MaterialPicker(
+            include_none=True, current_id=obstacle.material_id)
+        self._form.addRow("Material:", self.material_picker)
 
         self.blocks_check = QCheckBox("Blocks AP placement")
         self.blocks_check.setChecked(bool(obstacle.blocks_ap_placement))
@@ -2277,7 +2484,7 @@ class _ObstaclePropsDialog(_PropsDialogBase):
         new_type = self.type_combo.currentText()
         if new_type != self._obstacle.type:
             changes["type"] = new_type
-        new_mat = self.material_combo.currentData()
+        new_mat = self.material_picker.material_id()
         if new_mat != self._obstacle.material_id:
             changes["material_id"] = new_mat
         new_blocks = self.blocks_check.isChecked()
@@ -2361,6 +2568,7 @@ class _BandRadioControls:
         self._ap = ap
         bc = ap.bands[band]
         catalog = _channel_catalog()
+        self._antenna_entries = {e["id"]: e for e in _antenna_catalog()}
 
         layout = QFormLayout()
 
@@ -2387,6 +2595,17 @@ class _BandRadioControls:
         if idx >= 0:
             self.antenna_combo.setCurrentIndex(idx)
         layout.addRow("Antenna:", self.antenna_combo)
+
+        # Antenna pattern info: beamwidth / gain / sidelobe so the user can tell
+        # whether the antenna is omnidirectional (rotation has no effect) or
+        # directional (rotate the AP to aim the main lobe).
+        self.pattern_label = QLabel()
+        self.pattern_label.setObjectName(f"prop_pattern_info_{band}")
+        self.pattern_label.setStyleSheet("color: #666; font-size: 11px;")
+        layout.addRow(self.pattern_label)
+        self.antenna_combo.currentIndexChanged.connect(
+            self._refresh_pattern_info)
+        self._refresh_pattern_info()
 
         self.channel_combo = QComboBox()
         self.channel_combo.setObjectName(f"prop_channel_{band}")
@@ -2429,6 +2648,37 @@ class _BandRadioControls:
     def _sync_enabled(self, on: bool) -> None:
         for w in (self.antenna_combo, self.channel_combo, self.width_combo):
             w.setEnabled(bool(on))
+        self.pattern_label.setEnabled(bool(on))
+
+    def _refresh_pattern_info(self) -> None:
+        """Show the selected antenna's pattern characteristics.
+
+        Omnidirectional entries (beamwidth_deg null) note that rotation has no
+        RF effect; directional entries show beamwidth/gain/sidelobe so the user
+        knows to rotate the AP (AP-level "Rotation (deg)" field above) to aim
+        the main lobe.
+        """
+        aid = self.antenna_combo.currentData() or ""
+        entry = self._antenna_entries.get(aid)
+        if not entry or aid == "":
+            self.pattern_label.setText(
+                "Isotropic (0 dBi) — rotation has no RF effect")
+            self.pattern_label.setVisible(False)
+            return
+        beamwidth = entry.get("beamwidth_deg")
+        gain = entry.get("gain_dbi")
+        sidelobe = entry.get("sidelobe_db")
+        name = entry.get("name", aid)
+        if beamwidth is None:
+            text = (
+                f"{name}: omnidirectional, {gain} dBi — "
+                "rotation has no RF effect")
+        else:
+            text = (
+                f"{name}: directional, {beamwidth}° beamwidth, {gain} dBi, "
+                f"sidelobe {sidelobe} dB — rotate the AP to aim the main lobe")
+        self.pattern_label.setText(text)
+        self.pattern_label.setVisible(True)
 
     def values(self) -> dict:
         """Return the per-band values as a dict."""

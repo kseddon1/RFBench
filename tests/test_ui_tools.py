@@ -240,14 +240,14 @@ def test_ap_place_drag_and_rotate():
     assert (ap.x_ft, ap.y_ft) == (50.0, 50.0)
     cv.undo_stack.redo()
     assert (ap.x_ft, ap.y_ft) == (70.0, 60.0)
-    # select + rotate with R
+    # select + rotate with R (15 deg steps)
     cv.set_tool(Tool.SELECT)
     press(cv, 70.0, 60.0)
     assert cv.selection is not None and cv.selection[0] == "ap"
     key(cv, Qt.Key.Key_R)
-    assert ap.rotation_deg == pytest.approx(45.0)
+    assert ap.rotation_deg == pytest.approx(15.0)
     key(cv, Qt.Key.Key_R)
-    assert ap.rotation_deg == pytest.approx(90.0)
+    assert ap.rotation_deg == pytest.approx(30.0)
 
 
 def test_erase_tool_removes_selected_entity():
