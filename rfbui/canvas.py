@@ -1074,6 +1074,17 @@ class CanvasView(QGraphicsView):
                 self._pan_layout(key)
                 event.accept()
                 return
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Minus, Qt.Key.Key_Equal):
+            # + / - : lengthen or shorten a selected wall along its own
+            # direction (keeps start point and heading, moves the endpoint).
+            if self._selection is not None and self._floor is not None:
+                kind, ent_id = self._selection
+                if kind == "wall":
+                    rec = self._find_entity(kind, ent_id)
+                    if rec is not None:
+                        self._adjust_wall_length(rec, key)
+                        event.accept()
+                        return
         if key == Qt.Key.Key_Escape:
             self._cancel_pending()
             event.accept()
@@ -1475,7 +1486,7 @@ class CanvasView(QGraphicsView):
             rotation_deg=0.0,
             pattern_plane="azimuth",
             bands=bands,
-            tx_power_dbm=float(d.get("tx_power_dbm", 20.0)),
+            tx_power_dbm=float(d.get("tx_power_dbm", 14.0)),
             spatial_streams=2,
             guard_interval_us=800,
             est_phy_mbps=0.0,
@@ -1633,6 +1644,37 @@ class CanvasView(QGraphicsView):
         self._after_property_edit(kind, rec)
         self.status_message.emit(
             f"moved {kind} {rec.id} ({dx:+.2f}, {dy:+.2f}) ft")
+
+    def _adjust_wall_length(self, wall, key) -> None:
+        """Lengthen or shorten a selected wall by one nudge step (undoable).
+
+        ``+`` extends the last segment; ``-`` retracts it. The wall keeps its
+        start point and heading — only the endpoint moves. The wall cannot
+        shrink below 0.1 ft so it never collapses to a point.
+        """
+        pts = wall.points_ft
+        if len(pts) < 2:
+            return
+        step = self.nudge_step_ft
+        start = pts[-2]
+        end = pts[-1]
+        dx = end[0] - start[0]
+        dy = end[1] - start[1]
+        length = math.hypot(dx, dy)
+        if length <= 0:
+            return
+        ux, uy = dx / length, dy / length
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            new_end = (end[0] + ux * step, end[1] + uy * step)
+        else:
+            new_len = max(length - step, 0.1)
+            new_end = (start[0] + ux * new_len, start[1] + uy * new_len)
+        new_points = [list(p) for p in pts[:-1]] + [list(new_end)]
+        self._push(EntityPropertyCommand(self, "wall", wall, {"points_ft": new_points}))
+        self._mark_tensor()
+        self._after_property_edit("wall", wall)
+        self.status_message.emit(
+            f"wall {wall.id} {length:.2f} -> {math.hypot(new_end[0]-start[0], new_end[1]-start[1]):.2f} ft")
 
     def _pan_layout(self, key) -> None:
         """Nudge the view (layout pan) when nothing is selected.

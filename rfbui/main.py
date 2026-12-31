@@ -94,7 +94,7 @@ from rfbui.export_dialog import ExportDialog
 from rfbui.antenna_panel import AntennaManagerPanel
 from rfbui.wall_obstacle_panel import WallObstacleManagerPanel
 from rfbui.survey_panel import SurveyPanel
-from rfbui.layers_panel import LayerPanel
+from rfbui.layers_panel import LayerPanel, _CARD_QSS
 
 __all__ = [
     "MainWindow",
@@ -498,7 +498,7 @@ class MainWindow(QMainWindow):
         self.fit_action.triggered.connect(self.canvas.fit_to_floor)
         palette.addAction(self.fit_action)
 
-        self.unlock_action = QAction("Unlock Floor", self)
+        self.unlock_action = QAction("Floor Unlocked", self)
         self.unlock_action.setObjectName("unlock_floor_action")
         self.unlock_action.setCheckable(True)
         self.unlock_action.setChecked(False)
@@ -526,7 +526,7 @@ class MainWindow(QMainWindow):
         """Sync the floor lock action's text/checked state with the floor lock."""
         locked = self.canvas.floor_locked
         self.unlock_action.blockSignals(True)
-        self.unlock_action.setText("Lock Floor" if locked else "Unlock Floor")
+        self.unlock_action.setText("Floor Locked" if locked else "Floor Unlocked")
         self.unlock_action.setChecked(locked)
         self.unlock_action.blockSignals(False)
 
@@ -654,8 +654,30 @@ class MainWindow(QMainWindow):
 
         # --- layer filter checkboxes for Signal / CCI (moved from Layers tab) ---
         # Signal is on by default; CCI is off by default.
+        # Card-style checkboxes matching the Layers tab look.
+        widget.setStyleSheet(_CARD_QSS)
+        _SWATCH_COLOR = {"heatmap": "#10B981", "cci": "#6366F1"}  # teal / indigo
         for layer, default_on in (("heatmap", True), ("cci", False)):
-            box = QCheckBox(LAYER_LABELS[layer], widget)
+            card = QFrame(widget)
+            card.setObjectName("layerCard")
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card_lay = QHBoxLayout(card)
+            card_lay.setContentsMargins(10, 8, 10, 8)
+            card_lay.setSpacing(10)
+
+            swatch = QLabel(card)
+            swatch.setFixedSize(18, 18)
+            swatch.setStyleSheet(
+                f"background-color: {_SWATCH_COLOR[layer]}; "
+                f"border-radius: 3px; border: 1px solid #cbd5e1;"
+            )
+            card_lay.addWidget(swatch)
+
+            name = QLabel(LAYER_LABELS[layer], card)
+            name.setObjectName("layerName")
+            card_lay.addWidget(name, 1)
+
+            box = QCheckBox(card)
             box.setObjectName(f"layer_{layer}")
             box.setChecked(default_on)
             box.toggled.connect(
@@ -663,7 +685,14 @@ class MainWindow(QMainWindow):
                     name, bool(checked)
                 )
             )
-            layout.addWidget(box)
+            box.toggled.connect(
+                lambda checked, c=card: c.setProperty("off", "false" if checked else "true")
+                    or c.style().unpolish(c)
+                    or c.style().polish(c)
+            )
+            card_lay.addWidget(box, 0, Qt.AlignmentFlag.AlignVCenter)
+
+            layout.addWidget(card)
             self.layer_checks[layer] = box
         layout.addSpacing(8)
 
